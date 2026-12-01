@@ -1,14 +1,18 @@
+import type { KeyboardInputEvent } from '@yg-music/core';
 import type {
   MediaFilterMode,
   PlaybackSource,
   PlayMode,
+  ShortcutAction,
   TrackEditableMetadata,
 } from '@yg-music/shared';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   type AddTracksToPlaylistResultDto,
+  type AppSettingsPatch,
   type DeletePlaylistResponseDto,
   type DesktopAppSnapshot,
+  type ExportThemeResultDto,
   type ImportMediaResultDto,
   IPC_CHANNELS,
   type LibrarySection,
@@ -17,6 +21,8 @@ import {
   type RemoveTracksResponseDto,
   type RevealTrackResultDto,
   type SaveTrackMetadataResultDto,
+  type ShortcutDispatchResponseDto,
+  type ThemeMutationResultDto,
   type TrackDetailDto,
   type VideoFramePacket,
   type WebMediaCommand,
@@ -182,8 +188,14 @@ const bridgeApi: YgMusicBridgeApi = {
   seekTo: (positionMs: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SEEK_TO, positionMs) as Promise<void>,
 
+  seekByDelta: (deltaMs: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SEEK_BY_DELTA, deltaMs) as Promise<void>,
+
   setVolume: (volume: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_VOLUME, volume) as Promise<void>,
+
+  adjustVolumeBy: (delta: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ADJUST_VOLUME_BY, delta) as Promise<void>,
 
   toggleMute: () => ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_MUTE) as Promise<void>,
 
@@ -201,15 +213,71 @@ const bridgeApi: YgMusicBridgeApi = {
   setAudioDevice: (deviceId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_AUDIO_DEVICE, deviceId) as Promise<DesktopAppSnapshot>,
 
+  selectAudioTrack: (streamId: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_AUDIO_TRACK, streamId) as Promise<DesktopAppSnapshot>,
+
+  selectSubtitleTrack: (streamId: number | null) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_SUBTITLE_TRACK, streamId) as Promise<DesktopAppSnapshot>,
+
   setVideoViewport: (width: number, height: number) =>
     ipcRenderer.invoke(IPC_CHANNELS.SET_VIDEO_VIEWPORT, width, height) as Promise<void>,
+
+  updateSettings: (patch: AppSettingsPatch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SETTINGS, patch) as Promise<DesktopAppSnapshot>,
+
+  selectTheme: (themeId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_THEME, themeId) as Promise<DesktopAppSnapshot>,
+
+  importThemeDialog: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.IMPORT_THEME_DIALOG) as Promise<ThemeMutationResultDto>,
+
+  importThemeJson: (rawJson: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.IMPORT_THEME_JSON, rawJson) as Promise<ThemeMutationResultDto>,
+
+  exportThemeDialog: (themeId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_THEME_DIALOG, themeId) as Promise<ExportThemeResultDto>,
+
+  deleteCustomTheme: (themeId: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.DELETE_CUSTOM_THEME,
+      themeId,
+    ) as Promise<ThemeMutationResultDto>,
+
+  setShortcutsEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_SHORTCUTS_ENABLED, enabled) as Promise<DesktopAppSnapshot>,
+
+  startShortcutRecording: (action: ShortcutAction) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.START_SHORTCUT_RECORDING,
+      action,
+    ) as Promise<DesktopAppSnapshot>,
+
+  cancelShortcutRecording: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.CANCEL_SHORTCUT_RECORDING) as Promise<DesktopAppSnapshot>,
+
+  recordShortcutKey: (event: KeyboardInputEvent) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.RECORD_SHORTCUT_KEY,
+      event,
+    ) as Promise<ShortcutDispatchResponseDto>,
+
+  clearShortcutBinding: (action: ShortcutAction) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CLEAR_SHORTCUT_BINDING, action) as Promise<DesktopAppSnapshot>,
+
+  resetShortcutsToDefaults: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESET_SHORTCUTS) as Promise<DesktopAppSnapshot>,
 
   minimizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MINIMIZE) as Promise<void>,
 
   toggleMaximizeWindow: () =>
     ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE) as Promise<void>,
 
+  toggleFullscreen: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN) as Promise<DesktopAppSnapshot>,
+
   closeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE) as Promise<void>,
+
+  quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT) as Promise<void>,
 
   onStateUpdated: (listener: (snapshot: DesktopAppSnapshot) => void) => {
     const handler = (_event: unknown, snapshot: DesktopAppSnapshot): void => {

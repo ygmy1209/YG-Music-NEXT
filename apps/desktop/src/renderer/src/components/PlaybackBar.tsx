@@ -157,7 +157,10 @@ export function PlaybackBar() {
               void togglePlayPause();
             }}
             className="flex h-10 w-10 items-center justify-center rounded-full transition-transform hover:brightness-110 active:scale-95"
-            style={{ backgroundColor: 'var(--yg-accent)', color: '#09141a' }}
+            style={{
+              backgroundColor: 'var(--yg-accent)',
+              color: snapshot?.theme.appearance === 'light' ? '#ffffff' : '#09141a',
+            }}
           >
             {isPlaying ? (
               <Pause className="h-5 w-5 fill-current" />
@@ -182,7 +185,7 @@ export function PlaybackBar() {
             className="ml-1 flex items-center rounded-full border p-0.5 text-[10px]"
             style={{
               borderColor: 'var(--yg-glass-border)',
-              backgroundColor: 'rgba(0,0,0,0.22)',
+              backgroundColor: 'var(--yg-subtle-fill)',
             }}
           >
             {MEDIA_FILTERS.map((item) => {

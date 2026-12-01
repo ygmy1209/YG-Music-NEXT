@@ -91,12 +91,20 @@ export class WebMediaFallbackAdapter implements MediaPlaybackPort {
     // WebMedia 兜底模式不支持硬件独占 Bit-Perfect
   }
 
+  public async setAudioBitstreamPassthrough(_enabled: boolean): Promise<void> {
+    // WebMedia 兜底模式不支持 HDMI/光纤音频源码直通
+  }
+
   public async setGapless(_enabled: boolean): Promise<void> {
     // WebMedia 兜底模式不提供底层 Gapless 管线
   }
 
   public async setReplayGain(_mode: ReplayGainMode): Promise<void> {
     // WebMedia 兜底模式暂不应用 ReplayGain
+  }
+
+  public async setHdrToneMapping(_enabled: boolean): Promise<void> {
+    // WebMedia 兜底模式不控制底层 HDR 色调映射
   }
 
   public async setEq(_enabled: boolean, _bands: readonly EqBandConfig[]): Promise<void> {

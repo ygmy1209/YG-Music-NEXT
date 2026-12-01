@@ -1,19 +1,25 @@
 import type {
   DeletePlaylistResult,
+  KeyboardInputEvent,
   PendingDuplicateAction,
   PlaybackStatus,
   PlaylistMutationResult,
   RemoveTracksResult,
+  ShortcutDispatchResult,
+  ShortcutManagerState,
   StartupRecoveryStatus,
 } from '@yg-music/core';
 import type {
+  AppConfig,
   AudioOutputDevice,
+  LiveMediaTracksState,
   LyricsDocument,
   MediaFilterMode,
   MediaTechnicalInfo,
   PlaybackSource,
   PlaylistRecord,
   PlayMode,
+  ShortcutAction,
   ThemeConfig,
   TrackEditableMetadata,
   TrackRecord,
@@ -61,17 +67,38 @@ export const IPC_CHANNELS = {
   SEEK_PREVIEW_MOVE: 'yg:seek-preview-move',
   SEEK_PREVIEW_COMMIT: 'yg:seek-preview-commit',
   SEEK_TO: 'yg:seek-to',
+  SEEK_BY_DELTA: 'yg:seek-by-delta',
   SET_VOLUME: 'yg:set-volume',
+  ADJUST_VOLUME_BY: 'yg:adjust-volume-by',
   TOGGLE_MUTE: 'yg:toggle-mute',
   CYCLE_PLAY_MODE: 'yg:cycle-play-mode',
   SET_PLAY_MODE: 'yg:set-play-mode',
   SET_MEDIA_FILTER: 'yg:set-media-filter',
   LIST_AUDIO_DEVICES: 'yg:list-audio-devices',
   SET_AUDIO_DEVICE: 'yg:set-audio-device',
+  SELECT_AUDIO_TRACK: 'yg:select-audio-track',
+  SELECT_SUBTITLE_TRACK: 'yg:select-subtitle-track',
   SET_VIDEO_VIEWPORT: 'yg:set-video-viewport',
+
+  UPDATE_SETTINGS: 'yg:update-settings',
+  SELECT_THEME: 'yg:select-theme',
+  IMPORT_THEME_DIALOG: 'yg:import-theme-dialog',
+  IMPORT_THEME_JSON: 'yg:import-theme-json',
+  EXPORT_THEME_DIALOG: 'yg:export-theme-dialog',
+  DELETE_CUSTOM_THEME: 'yg:delete-custom-theme',
+
+  SET_SHORTCUTS_ENABLED: 'yg:set-shortcuts-enabled',
+  START_SHORTCUT_RECORDING: 'yg:start-shortcut-recording',
+  CANCEL_SHORTCUT_RECORDING: 'yg:cancel-shortcut-recording',
+  RECORD_SHORTCUT_KEY: 'yg:record-shortcut-key',
+  CLEAR_SHORTCUT_BINDING: 'yg:clear-shortcut-binding',
+  RESET_SHORTCUTS: 'yg:reset-shortcuts',
+
   WINDOW_MINIMIZE: 'yg:window-minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'yg:window-toggle-maximize',
+  WINDOW_TOGGLE_FULLSCREEN: 'yg:window-toggle-fullscreen',
   WINDOW_CLOSE: 'yg:window-close',
+  APP_QUIT: 'yg:app-quit',
 
   // Renderer -> Main (send, WebMedia fallback)
   WEB_MEDIA_EVENT: 'yg:web-media-event',
@@ -137,9 +164,18 @@ export interface PlaybackSnapshotDto {
   readonly startupRecoveryStatus: StartupRecoveryStatus;
 }
 
+export interface AppSettingsPatch {
+  readonly general?: Partial<AppConfig['general']>;
+  readonly playback?: Partial<AppConfig['playback']>;
+  readonly list?: Partial<AppConfig['list']>;
+}
+
 export interface DesktopAppSnapshot {
   readonly engine: PlaybackEngineInfo;
+  readonly config: AppConfig;
   readonly theme: ThemeConfig;
+  readonly themes: readonly ThemeConfig[];
+  readonly customThemeIds: readonly string[];
   readonly playlists: readonly PlaylistRecord[];
   readonly playlistTrackCounts: Readonly<Record<string, number>>;
   readonly albums: readonly AlbumSummaryDto[];
@@ -149,9 +185,32 @@ export interface DesktopAppSnapshot {
   readonly activeTracks: readonly TrackRecord[];
   readonly pendingDuplicatePlaylist: PendingDuplicatePlaylistDto | null;
   readonly playback: PlaybackSnapshotDto;
+  readonly liveTracks: LiveMediaTracksState;
+  readonly shortcutState: ShortcutManagerState;
   readonly audioDevices: readonly AudioOutputDevice[];
   readonly selectedAudioDeviceId: string;
+  readonly isFullscreen: boolean;
   readonly sampleMediaDir: string | null;
+}
+
+export interface ThemeMutationResultDto {
+  readonly ok: boolean;
+  readonly canceled: boolean;
+  readonly theme: ThemeConfig | null;
+  readonly error: string | null;
+  readonly snapshot: DesktopAppSnapshot;
+}
+
+export interface ExportThemeResultDto {
+  readonly ok: boolean;
+  readonly canceled: boolean;
+  readonly filePath: string | null;
+  readonly error: string | null;
+}
+
+export interface ShortcutDispatchResponseDto {
+  readonly result: ShortcutDispatchResult;
+  readonly snapshot: DesktopAppSnapshot;
 }
 
 export interface ImportMediaResultDto {
@@ -302,17 +361,38 @@ export interface YgMusicBridgeApi {
   updateSeekPreview(positionMs: number): Promise<void>;
   commitSeekPreview(): Promise<void>;
   seekTo(positionMs: number): Promise<void>;
+  seekByDelta(deltaMs: number): Promise<void>;
   setVolume(volume: number): Promise<void>;
+  adjustVolumeBy(delta: number): Promise<void>;
   toggleMute(): Promise<void>;
   cyclePlayMode(): Promise<DesktopAppSnapshot>;
   setPlayMode(mode: PlayMode): Promise<DesktopAppSnapshot>;
   setMediaFilter(filter: MediaFilterMode): Promise<DesktopAppSnapshot>;
   listAudioDevices(): Promise<readonly AudioOutputDevice[]>;
   setAudioDevice(deviceId: string): Promise<DesktopAppSnapshot>;
+  selectAudioTrack(streamId: number): Promise<DesktopAppSnapshot>;
+  selectSubtitleTrack(streamId: number | null): Promise<DesktopAppSnapshot>;
   setVideoViewport(width: number, height: number): Promise<void>;
+
+  updateSettings(patch: AppSettingsPatch): Promise<DesktopAppSnapshot>;
+  selectTheme(themeId: string): Promise<DesktopAppSnapshot>;
+  importThemeDialog(): Promise<ThemeMutationResultDto>;
+  importThemeJson(rawJson: string): Promise<ThemeMutationResultDto>;
+  exportThemeDialog(themeId: string): Promise<ExportThemeResultDto>;
+  deleteCustomTheme(themeId: string): Promise<ThemeMutationResultDto>;
+
+  setShortcutsEnabled(enabled: boolean): Promise<DesktopAppSnapshot>;
+  startShortcutRecording(action: ShortcutAction): Promise<DesktopAppSnapshot>;
+  cancelShortcutRecording(): Promise<DesktopAppSnapshot>;
+  recordShortcutKey(event: KeyboardInputEvent): Promise<ShortcutDispatchResponseDto>;
+  clearShortcutBinding(action: ShortcutAction): Promise<DesktopAppSnapshot>;
+  resetShortcutsToDefaults(): Promise<DesktopAppSnapshot>;
+
   minimizeWindow(): Promise<void>;
   toggleMaximizeWindow(): Promise<void>;
+  toggleFullscreen(): Promise<DesktopAppSnapshot>;
   closeWindow(): Promise<void>;
+  quitApp(): Promise<void>;
   onStateUpdated(listener: (snapshot: DesktopAppSnapshot) => void): () => void;
   onVideoFrame(listener: (frame: VideoFramePacket) => void): () => void;
   onWebMediaCommand(listener: (command: WebMediaCommand) => void): () => void;

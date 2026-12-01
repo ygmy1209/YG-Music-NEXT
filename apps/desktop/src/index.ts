@@ -1,8 +1,10 @@
 import { SYSTEM_ALL_PLAYLIST_DEFAULT_NAME } from '@yg-music/shared';
 
 export * from './main/adapters/file-config-storage-adapter.ts';
+export * from './main/adapters/libmpv-playback-adapter.ts';
 export * from './main/adapters/native-metadata-adapter.ts';
 export * from './main/adapters/sqlite-library-adapter.ts';
+export * from './main/adapters/theme-storage-adapter.ts';
 export * from './main/db/pinyin-sort.ts';
 export * from './main/db/schema.ts';
 export * from './main/runtime/desktop-app-runtime.ts';

@@ -19,11 +19,27 @@
   --yg-fg-muted: oklch(0.58 0.012 220);
   --yg-accent: oklch(0.76 0.12 200);
   --yg-accent-soft: oklch(0.76 0.12 200 / 0.18);
+  --yg-stage-accent: oklch(0.76 0.12 200);
+  --yg-stage-accent-soft: oklch(0.76 0.12 200 / 0.18);
+  --yg-stage-glow: oklch(0.24 0.04 210 / 0.55);
   --yg-danger: oklch(0.66 0.19 25);
   --yg-radius-sm: 8px;
   --yg-radius-md: 12px;
   --yg-radius-lg: 18px;
   --yg-shadow-floating: 0 12px 32px rgba(0, 0, 0, 0.36);
+  --yg-subtle-fill: rgba(255, 255, 255, 0.06);
+  --yg-track-rail: rgba(255, 255, 255, 0.16);
+  --yg-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --yg-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --yg-font-family:
+    "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+}
+
+:root[data-appearance="light"] {
+  --yg-subtle-fill: rgba(15, 28, 40, 0.06);
+  --yg-track-rail: rgba(15, 28, 40, 0.16);
+  --yg-scrollbar-thumb: rgba(15, 28, 40, 0.18);
+  --yg-scrollbar-thumb-hover: rgba(15, 28, 40, 0.32);
 }
 
 html,
@@ -36,10 +52,18 @@ body,
   overflow: hidden;
   background-color: var(--yg-surface-base);
   color: var(--yg-fg-primary);
-  font-family:
-    "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--yg-font-family);
   user-select: none;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 全局「显示动画效果」一票否决（非 @layer 规则天然优先于 Tailwind @layer utilities） */
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  transition-duration: 0ms;
+  animation-duration: 0.001ms;
+  animation-iteration-count: 1;
 }
 
 .yg-drag-region {
@@ -50,7 +74,7 @@ body,
   -webkit-app-region: no-drag;
 }
 
-/* 克制轻量毛玻璃：仅用于顶栏、底栏与悬浮弹窗 */
+/* 克制轻量毛玻璃：仅用于顶栏、底栏、悬浮胶囊与静态弹窗，绝不用于高频滚动主列表 */
 .yg-glass-surface {
   background-color: var(--yg-glass-fill);
   backdrop-filter: blur(var(--yg-glass-blur));
@@ -70,12 +94,12 @@ body,
 }
 
 .yg-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--yg-scrollbar-thumb);
   border-radius: 9999px;
 }
 
 .yg-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--yg-scrollbar-thumb-hover);
 }
 
 /* 播放进度与音量滑块 */
@@ -89,7 +113,7 @@ body,
 .yg-range::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--yg-track-rail);
 }
 
 .yg-range::-webkit-slider-thumb {
@@ -101,12 +125,24 @@ body,
   background: var(--yg-accent);
   border: 2px solid var(--yg-fg-primary);
   margin-top: -4px;
-  box-shadow: 0 0 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.35);
   transition: transform 0.12s ease;
 }
 
 .yg-range:hover::-webkit-slider-thumb {
   transform: scale(1.15);
+}
+
+/* 歌词区域上下边缘柔和渐变遮罩 */
+.yg-lyrics-mask {
+  mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 12%,
+    black 88%,
+    transparent 100%
+  );
 }
 
 /* 三段式搜索点击定位居中后的 3 秒柔和脉冲高亮 */
@@ -115,14 +151,14 @@ body,
   100% {
     box-shadow:
       inset 0 0 0 1px var(--yg-accent),
-      0 0 0 1px oklch(0.76 0.12 200 / 0.25);
-    background-color: oklch(0.76 0.12 200 / 0.22);
+      0 0 0 1px var(--yg-accent-soft);
+    background-color: var(--yg-accent-soft);
   }
   50% {
     box-shadow:
       inset 0 0 0 1.5px var(--yg-accent),
-      0 0 14px oklch(0.76 0.12 200 / 0.32);
-    background-color: oklch(0.76 0.12 200 / 0.3);
+      0 0 14px var(--yg-accent-soft);
+    background-color: var(--yg-surface-active);
   }
 }
 

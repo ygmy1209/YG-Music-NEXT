@@ -6,6 +6,7 @@ import {
   Library,
   Minus,
   MonitorPlay,
+  Settings,
   Square,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ export function TopBar() {
   const setViewMode = useDesktopStore((s) => s.setViewMode);
   const importFiles = useDesktopStore((s) => s.importFiles);
   const importFolder = useDesktopStore((s) => s.importFolder);
+  const openSettingsModal = useDesktopStore((s) => s.openSettingsModal);
 
   const engine = snapshot?.engine;
   const isLibmpv = engine?.backend === 'libmpv';
@@ -123,6 +125,23 @@ export function TopBar() {
         >
           <FolderPlus className="h-3.5 w-3.5" />
           <span>导入目录</span>
+        </button>
+
+        <button
+          type="button"
+          title="打开设置中心"
+          aria-label="设置中心"
+          onClick={() => {
+            openSettingsModal();
+          }}
+          className="flex h-8 w-8 items-center justify-center rounded-lg border transition-colors hover:brightness-110"
+          style={{
+            borderColor: 'var(--yg-glass-border)',
+            backgroundColor: 'var(--yg-surface-elevated)',
+            color: 'var(--yg-fg-secondary)',
+          }}
+        >
+          <Settings className="h-3.5 w-3.5" />
         </button>
 
         <div

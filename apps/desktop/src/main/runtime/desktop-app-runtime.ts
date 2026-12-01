@@ -7,19 +7,23 @@ import {
   type ClockPort,
   ConfigManager,
   type DesktopHostPort,
+  type KeyboardInputEvent,
   LibraryNavigationMachine,
   type MediaPlaybackPort,
   PlaybackController,
   PlaylistService,
+  ShortcutManager,
   type TimerHandle,
 } from '@yg-music/core';
 import { loadNativeBinding } from '@yg-music/native';
 import {
   type AudioOutputDevice,
   DEFAULT_CYAN_THEME,
+  type LiveMediaTracksState,
   type MediaFilterMode,
   type PlaybackSource,
   type PlayMode,
+  type ShortcutAction,
   SYSTEM_ALL_PLAYLIST_ID,
   type TrackEditableMetadata,
   type TrackRecord,
@@ -29,6 +33,7 @@ import {
 import type {
   AddTracksToPlaylistResultDto,
   AlbumSummaryDto,
+  AppSettingsPatch,
   ArtistSummaryDto,
   DeletePlaylistResponseDto,
   DesktopAppSnapshot,
@@ -40,15 +45,18 @@ import type {
   RemoveTracksResponseDto,
   RevealTrackResultDto,
   SaveTrackMetadataResultDto,
+  ShortcutDispatchResponseDto,
+  ThemeMutationResultDto,
   TrackDetailDto,
   VideoFramePacket,
   WebMediaCommand,
   WebMediaRendererEvent,
 } from '../../shared/ipc-contract.ts';
 import { FileConfigStorageAdapter } from '../adapters/file-config-storage-adapter.ts';
-import { LibmpvPlaybackAdapter } from '../adapters/libmpv-playback-adapter.ts';
+import { EMPTY_LIVE_TRACKS, LibmpvPlaybackAdapter } from '../adapters/libmpv-playback-adapter.ts';
 import { NativeMetadataAndProbeAdapter } from '../adapters/native-metadata-adapter.ts';
 import { SqliteLibraryAdapter } from '../adapters/sqlite-library-adapter.ts';
+import { ThemeStorageAdapter } from '../adapters/theme-storage-adapter.ts';
 import { WebMediaFallbackAdapter } from '../adapters/web-media-fallback-adapter.ts';
 
 class NodeClock implements ClockPort {
@@ -139,8 +147,10 @@ function orderTracksByIds(
 export class DesktopAppRuntime {
   public readonly library: SqliteLibraryAdapter;
   public readonly configStorage: FileConfigStorageAdapter;
+  public readonly themeStorage: ThemeStorageAdapter;
   public readonly metadata: NativeMetadataAndProbeAdapter;
   public readonly configManager: ConfigManager;
+  public readonly shortcutManager: ShortcutManager;
   public readonly playlistService: PlaylistService;
   public readonly navigationMachine: LibraryNavigationMachine;
   public readonly playbackController: PlaybackController;
@@ -148,6 +158,7 @@ export class DesktopAppRuntime {
   public readonly engineInfo: PlaybackEngineInfo;
 
   private readonly clock = new NodeClock();
+  private readonly desktopHost: DesktopHostPort;
   private readonly libmpvAdapter: LibmpvPlaybackAdapter | null;
   private readonly webMediaFallback: WebMediaFallbackAdapter | null;
   private readonly playbackPort: MediaPlaybackPort;
@@ -162,14 +173,18 @@ export class DesktopAppRuntime {
   private pendingDuplicateMessage: string | null = null;
   private audioDevices: readonly AudioOutputDevice[] = [];
   private selectedAudioDeviceId = 'auto';
+  private liveTracks: LiveMediaTracksState = EMPTY_LIVE_TRACKS;
+  private isFullscreen = false;
   private lastVideoSeq = 0;
   private videoPumpTimer: ReturnType<typeof setInterval> | null = null;
   private broadcastPending = false;
   private unsubscribePlaybackStore: (() => void) | null = null;
   private unsubscribePlaybackPort: (() => void) | null = null;
+  private unsubscribeShortcutStore: (() => void) | null = null;
   private disposed = false;
 
   public constructor(options: DesktopAppRuntimeOptions) {
+    this.desktopHost = options.desktopHost;
     this.onSnapshotChanged = options.onSnapshotChanged;
     this.onVideoFrame = options.onVideoFrame;
     this.revealInFolderFn = options.revealInFolder;
@@ -181,6 +196,7 @@ export class DesktopAppRuntime {
 
     this.library = new SqliteLibraryAdapter(dbPath);
     this.configStorage = new FileConfigStorageAdapter({ configDir: dataRoot });
+    this.themeStorage = new ThemeStorageAdapter(join(dataRoot, 'themes'));
     this.metadata = new NativeMetadataAndProbeAdapter({
       artworkCacheDir: this.artworkCacheDir,
       onArtworkDiscovered: async (record) => {
@@ -192,6 +208,8 @@ export class DesktopAppRuntime {
       storage: this.configStorage,
       clock: this.clock,
     });
+
+    this.shortcutManager = new ShortcutManager(this.configManager);
 
     this.playlistService = new PlaylistService({
       library: this.library,
@@ -222,6 +240,7 @@ export class DesktopAppRuntime {
 
   public async initialize(): Promise<void> {
     await this.configManager.load();
+    await this.themeStorage.loadCustomThemes();
     await this.library.ensureSystemPlaylist(this.clock.now());
     await this.navigationMachine.selectPlaylist(SYSTEM_ALL_PLAYLIST_ID, (id) =>
       this.library.listPlaylistTracks(id),
@@ -238,16 +257,37 @@ export class DesktopAppRuntime {
     await this.playbackPort.setGapless(config.playback.gaplessPlayback).catch(() => {});
     await this.playbackPort.setReplayGain(config.playback.replayGainMode).catch(() => {});
     await this.playbackPort.setAudioExclusive(config.playback.audioExclusiveMode).catch(() => {});
+    await this.playbackPort
+      .setAudioBitstreamPassthrough(config.playback.audioBitstreamPassthrough)
+      .catch(() => {});
+    await this.playbackPort.setHdrToneMapping(config.playback.hdrToneMapping).catch(() => {});
+    await this.playbackPort
+      .setEq(config.playback.eqEnabled, config.playback.eqBands)
+      .catch(() => {});
 
     this.unsubscribePlaybackPort = this.playbackPort.subscribe((event) => {
       if (event.type === 'audio-devices-changed') {
         this.audioDevices = event.devices;
         this.scheduleBroadcast();
+      } else if (event.type === 'tracks-changed') {
+        this.liveTracks = {
+          audioTracks: event.audioTracks,
+          subtitleTracks: event.subtitleTracks,
+          activeAudioTrackId: event.activeAudioTrackId,
+          activeSubtitleTrackId: event.activeSubtitleTrackId,
+        };
+        this.scheduleBroadcast();
+      } else if (event.type === 'status' && event.status === 'stopped') {
+        this.liveTracks = EMPTY_LIVE_TRACKS;
       }
     });
 
     this.unsubscribePlaybackStore = this.playbackController.store.subscribe(() => {
       this.syncVideoPumpState();
+      this.scheduleBroadcast();
+    });
+
+    this.unsubscribeShortcutStore = this.shortcutManager.store.subscribe(() => {
       this.scheduleBroadcast();
     });
 
@@ -323,10 +363,15 @@ export class DesktopAppRuntime {
     const latestNav = this.navigationMachine.getState();
     const pendingAction = this.playlistService.getPendingDuplicateAction();
     const playback = this.playbackController.getState();
+    const config = this.configManager.getConfig();
+    const activeTheme = this.themeStorage.resolveTheme(config.general.themeId);
 
     return {
       engine: this.engineInfo,
-      theme: DEFAULT_CYAN_THEME,
+      config,
+      theme: activeTheme,
+      themes: this.themeStorage.listAllThemes(),
+      customThemeIds: this.themeStorage.listCustomThemeIds(),
       playlists,
       playlistTrackCounts,
       albums,
@@ -367,8 +412,11 @@ export class DesktopAppRuntime {
         seekPreviewMs: playback.seekPreviewMs,
         startupRecoveryStatus: playback.startupRecoveryStatus,
       },
+      liveTracks: this.liveTracks,
+      shortcutState: this.shortcutManager.getState(),
       audioDevices: this.audioDevices,
       selectedAudioDeviceId: this.selectedAudioDeviceId,
+      isFullscreen: this.isFullscreen,
       sampleMediaDir: this.sampleMediaDir,
     };
   }
@@ -908,8 +956,17 @@ export class DesktopAppRuntime {
     this.pushSingleVideoFrameIfReady();
   }
 
+  public async seekByDelta(deltaMs: number): Promise<void> {
+    await this.playbackController.seekByDelta(deltaMs);
+    this.pushSingleVideoFrameIfReady();
+  }
+
   public async setVolume(volume: number): Promise<void> {
     await this.playbackController.setVolume(volume, { immediate: true });
+  }
+
+  public async adjustVolumeBy(delta: number): Promise<void> {
+    await this.playbackController.adjustVolumeBy(delta);
   }
 
   public async toggleMute(): Promise<void> {
@@ -957,6 +1014,210 @@ export class DesktopAppRuntime {
     return snapshot;
   }
 
+  public async selectAudioTrack(streamId: number): Promise<DesktopAppSnapshot> {
+    await this.playbackPort.selectAudioTrack(streamId);
+    if (this.libmpvAdapter !== null) {
+      this.liveTracks = this.libmpvAdapter.getLiveTracks();
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async selectSubtitleTrack(streamId: number | null): Promise<DesktopAppSnapshot> {
+    await this.playbackPort.selectSubtitleTrack(streamId);
+    if (this.libmpvAdapter !== null) {
+      this.liveTracks = this.libmpvAdapter.getLiveTracks();
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  // ==================== 设置中心、纯 JSON 主题与 11 项快捷键控制 ====================
+
+  public async updateSettings(patch: AppSettingsPatch): Promise<DesktopAppSnapshot> {
+    const prev = this.configManager.getConfig();
+    const next = await this.configManager.updateConfig((current) => ({
+      ...current,
+      general:
+        patch.general !== undefined ? { ...current.general, ...patch.general } : current.general,
+      playback:
+        patch.playback !== undefined
+          ? { ...current.playback, ...patch.playback }
+          : current.playback,
+      list: patch.list !== undefined ? { ...current.list, ...patch.list } : current.list,
+    }));
+
+    if (
+      patch.general?.windowSizePreset !== undefined &&
+      patch.general.windowSizePreset !== prev.general.windowSizePreset
+    ) {
+      await this.desktopHost.applyWindowPreset(next.general.windowSizePreset).catch(() => {});
+    }
+
+    if (patch.playback !== undefined) {
+      if (patch.playback.audioOutputDeviceId !== undefined) {
+        this.selectedAudioDeviceId = next.playback.audioOutputDeviceId;
+        await this.playbackPort.setAudioDevice(next.playback.audioOutputDeviceId).catch(() => {});
+      }
+      if (patch.playback.audioExclusiveMode !== undefined) {
+        await this.playbackPort.setAudioExclusive(next.playback.audioExclusiveMode).catch(() => {});
+      }
+      if (patch.playback.audioBitstreamPassthrough !== undefined) {
+        await this.playbackPort
+          .setAudioBitstreamPassthrough(next.playback.audioBitstreamPassthrough)
+          .catch(() => {});
+      }
+      if (patch.playback.gaplessPlayback !== undefined) {
+        await this.playbackPort.setGapless(next.playback.gaplessPlayback).catch(() => {});
+      }
+      if (patch.playback.replayGainMode !== undefined) {
+        await this.playbackPort.setReplayGain(next.playback.replayGainMode).catch(() => {});
+      }
+      if (patch.playback.hdrToneMapping !== undefined) {
+        await this.playbackPort.setHdrToneMapping(next.playback.hdrToneMapping).catch(() => {});
+      }
+      if (patch.playback.eqEnabled !== undefined || patch.playback.eqBands !== undefined) {
+        await this.playbackPort
+          .setEq(next.playback.eqEnabled, next.playback.eqBands)
+          .catch(() => {});
+      }
+      if (patch.playback.showTaskbarProgress === false) {
+        await this.desktopHost.setTaskbarProgress(null).catch(() => {});
+      }
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async selectTheme(themeId: string): Promise<DesktopAppSnapshot> {
+    const resolved = this.themeStorage.resolveTheme(themeId);
+    await this.configManager.updateConfig((current) => ({
+      ...current,
+      general: {
+        ...current.general,
+        themeId: resolved.id,
+      },
+    }));
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async importThemeJson(rawJson: string): Promise<ThemeMutationResultDto> {
+    const outcome = await this.themeStorage.importThemeFromJson(rawJson);
+    if (outcome.ok && outcome.theme !== null) {
+      await this.configManager.updateConfig((current) => ({
+        ...current,
+        general: {
+          ...current.general,
+          themeId: outcome.theme?.id ?? current.general.themeId,
+        },
+      }));
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return {
+      ok: outcome.ok,
+      canceled: false,
+      theme: outcome.theme,
+      error: outcome.error,
+      snapshot,
+    };
+  }
+
+  public async deleteCustomTheme(themeId: string): Promise<ThemeMutationResultDto> {
+    const outcome = await this.themeStorage.deleteCustomTheme(themeId);
+    if (outcome.ok && this.configManager.getConfig().general.themeId === themeId) {
+      await this.configManager.updateConfig((current) => ({
+        ...current,
+        general: {
+          ...current.general,
+          themeId: DEFAULT_CYAN_THEME.id,
+        },
+      }));
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return {
+      ok: outcome.ok,
+      canceled: false,
+      theme: null,
+      error: outcome.error,
+      snapshot,
+    };
+  }
+
+  public serializeThemeForExport(themeId: string): string {
+    return this.themeStorage.serializeTheme(themeId);
+  }
+
+  public async setShortcutsEnabled(enabled: boolean): Promise<DesktopAppSnapshot> {
+    await this.shortcutManager.setEnabled(enabled);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async startShortcutRecording(action: ShortcutAction): Promise<DesktopAppSnapshot> {
+    this.shortcutManager.startRecording(action);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async cancelShortcutRecording(): Promise<DesktopAppSnapshot> {
+    this.shortcutManager.cancelRecording();
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async recordShortcutKey(event: KeyboardInputEvent): Promise<ShortcutDispatchResponseDto> {
+    const result = await this.shortcutManager.handleKeyDown(event);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { result, snapshot };
+  }
+
+  public async clearShortcutBinding(action: ShortcutAction): Promise<DesktopAppSnapshot> {
+    await this.shortcutManager.clearBinding(action);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async resetShortcutsToDefaults(): Promise<DesktopAppSnapshot> {
+    await this.shortcutManager.resetToDefaults();
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async toggleFullscreen(): Promise<DesktopAppSnapshot> {
+    const next = !this.isFullscreen;
+    this.isFullscreen = next;
+    await this.desktopHost.setFullscreen(next);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public setFullscreenState(fullscreen: boolean): void {
+    if (this.isFullscreen !== fullscreen) {
+      this.isFullscreen = fullscreen;
+      this.scheduleBroadcast();
+    }
+  }
+
+  public async quitApp(): Promise<void> {
+    await this.configManager.flush().catch(() => {});
+    await this.desktopHost.quitApp();
+  }
+
   public setVideoViewport(width: number, height: number): void {
     this.libmpvAdapter?.setVideoViewport(width, height);
     this.pushSingleVideoFrameIfReady();
@@ -967,6 +1228,7 @@ export class DesktopAppRuntime {
   }
 
   public async handleWindowBlur(): Promise<void> {
+    this.shortcutManager.handleRecordingBlur();
     await this.playbackController.handleWindowBlur();
   }
 
@@ -1011,6 +1273,7 @@ export class DesktopAppRuntime {
     this.stopVideoPump();
     this.unsubscribePlaybackStore?.();
     this.unsubscribePlaybackPort?.();
+    this.unsubscribeShortcutStore?.();
     this.playbackController.dispose();
     this.libmpvAdapter?.destroy();
     this.library.close();

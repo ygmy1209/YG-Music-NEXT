@@ -124,7 +124,7 @@ export function parseLrcContent(
 
     const body = trimmed.replace(lineTagRegex, '').trim();
     const syllables: LyricSyllable[] = [];
-    if (format === 'enhanced-lrc') {
+    if (format === 'enhanced-lrc' || body.includes('<')) {
       const matches = [...body.matchAll(syllableRegex)];
       for (let i = 0; i < matches.length; i += 1) {
         const current = matches[i];
@@ -139,7 +139,7 @@ export function parseLrcContent(
         const nextMs = nextStr !== undefined ? parseTimestampMs(nextStr) : null;
         syllables.push({
           startMs,
-          endMs: nextMs ?? startMs + 300,
+          endMs: nextMs ?? startMs + 360,
           text,
         });
       }
@@ -157,7 +157,56 @@ export function parseLrcContent(
   }
 
   lines.sort((a, b) => a.startMs - b.startMs);
-  return { format, source, lines };
+
+  // 合并同时间戳双语歌词（首行为主歌词，次行为译文）并补全每行 endMs 以便精确逐字渲染
+  const merged: LyricLine[] = [];
+  for (const line of lines) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev !== undefined &&
+      prev.startMs === line.startMs &&
+      prev.translation === undefined &&
+      line.text.length > 0 &&
+      line.text !== prev.text
+    ) {
+      merged[merged.length - 1] = {
+        ...prev,
+        translation: line.text,
+      };
+      continue;
+    }
+    merged.push(line);
+  }
+
+  const finalized: LyricLine[] = merged.map((line, index) => {
+    const nextLine = merged[index + 1];
+    const lineEndMs =
+      nextLine !== undefined && nextLine.startMs > line.startMs ? nextLine.startMs : undefined;
+    let normalizedSyllables = line.syllables;
+    if (
+      normalizedSyllables !== undefined &&
+      normalizedSyllables.length > 0 &&
+      lineEndMs !== undefined
+    ) {
+      const last = normalizedSyllables[normalizedSyllables.length - 1];
+      if (last !== undefined && lineEndMs > last.startMs) {
+        const cappedEnd = Math.min(lineEndMs, last.startMs + 2_500);
+        normalizedSyllables = [
+          ...normalizedSyllables.slice(0, -1),
+          { ...last, endMs: Math.max(last.startMs + 120, cappedEnd) },
+        ];
+      }
+    }
+    return {
+      ...line,
+      ...(lineEndMs !== undefined ? { endMs: lineEndMs } : {}),
+      ...(normalizedSyllables !== undefined ? { syllables: normalizedSyllables } : {}),
+    };
+  });
+
+  const hasSyllables = finalized.some((l) => (l.syllables?.length ?? 0) > 0);
+  const resolvedFormat: LyricsDocument['format'] = hasSyllables ? 'enhanced-lrc' : format;
+  return { format: resolvedFormat, source, lines: finalized };
 }
 
 export interface NativeMetadataAdapterOptions {

@@ -80,12 +80,70 @@ export const DEFAULT_SHORTCUT_BINDINGS: ShortcutBindings = {
   quitApp: null,
 };
 
+export interface ShortcutActionMeta {
+  readonly action: ShortcutAction;
+  readonly label: string;
+  readonly description: string;
+}
+
+export const SHORTCUT_ACTION_META: readonly ShortcutActionMeta[] = [
+  { action: 'playPause', label: '播放 / 暂停', description: '切换当前曲目播放或暂停状态' },
+  { action: 'seekBackward5s', label: '快退 5 秒', description: '当前播放进度向后回退 5 秒' },
+  { action: 'seekForward5s', label: '快进 5 秒', description: '当前播放进度向前跳转 5 秒' },
+  { action: 'volumeUp', label: '音量增加', description: '音量提高 5%' },
+  { action: 'volumeDown', label: '音量降低', description: '音量降低 5%' },
+  { action: 'previousTrack', label: '上一首', description: '切换至队列上一首曲目' },
+  { action: 'nextTrack', label: '下一首', description: '切换至队列下一首曲目' },
+  { action: 'toggleQueue', label: '播放队列', description: '展开或收起右侧播放队列抽屉' },
+  { action: 'focusSearch', label: '歌单内搜索', description: '聚焦当前曲目列表顶部搜索框' },
+  { action: 'minimizeWindow', label: '最小化窗口', description: '将应用窗口最小化至任务栏' },
+  { action: 'quitApp', label: '退出应用', description: '保存断点并安全退出摇光音乐' },
+];
+
 export const EqBandSchema = z.object({
   frequencyHz: z.number().min(20).max(20000),
   gainDb: z.number().min(-18).max(18),
   q: z.number().min(0.1).max(12),
 });
 export type EqBandConfig = z.infer<typeof EqBandSchema>;
+
+export const DEFAULT_EQ_FREQUENCIES_HZ = [
+  31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
+] as const;
+
+export function createDefaultEqBands(): readonly EqBandConfig[] {
+  return DEFAULT_EQ_FREQUENCIES_HZ.map((frequencyHz) => ({
+    frequencyHz,
+    gainDb: 0,
+    q: 1.4,
+  }));
+}
+
+export interface EqPresetDefinition {
+  readonly id: string;
+  readonly name: string;
+  readonly gainsDb: readonly [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+}
+
+export const EQ_PRESETS: readonly EqPresetDefinition[] = [
+  { id: 'flat', name: '平直直出', gainsDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { id: 'bass', name: '低频增强', gainsDb: [5, 4.5, 3, 1.5, 0, 0, 0, 0.5, 1, 1] },
+  { id: 'vocal', name: '人声清澈', gainsDb: [-1.5, -1, 0, 1.5, 3, 3.5, 2.5, 1, 0, -0.5] },
+  { id: 'classical', name: '交响大厅', gainsDb: [2.5, 2, 1, 0, -0.5, -0.5, 0.5, 2, 3, 2.5] },
+  { id: 'studio', name: '监听微暖', gainsDb: [1.5, 1, 0.5, 0, 0, 0.5, 1, 1.5, 1, 0.5] },
+  { id: 'electronic', name: '电子律动', gainsDb: [4, 3.5, 1.5, 0, -1, 0.5, 2, 3, 3.5, 2.5] },
+];
 
 export const PlaybackSourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('playlist'), playlistId: z.string().min(1) }),

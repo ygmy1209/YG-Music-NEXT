@@ -1,6 +1,7 @@
 import type {
   AudioOutputDevice,
   EqBandConfig,
+  LiveMediaTrackItem,
   LyricsDocument,
   MediaTechnicalInfo,
   PlaylistItemRecord,
@@ -84,7 +85,14 @@ export type PlaybackEvent =
   | { readonly type: 'time-update'; readonly positionMs: number; readonly durationMs: number }
   | { readonly type: 'ended'; readonly trackId: string }
   | { readonly type: 'error'; readonly trackId: string; readonly reason: string }
-  | { readonly type: 'audio-devices-changed'; readonly devices: readonly AudioOutputDevice[] };
+  | { readonly type: 'audio-devices-changed'; readonly devices: readonly AudioOutputDevice[] }
+  | {
+      readonly type: 'tracks-changed';
+      readonly audioTracks: readonly LiveMediaTrackItem[];
+      readonly subtitleTracks: readonly LiveMediaTrackItem[];
+      readonly activeAudioTrackId: number | null;
+      readonly activeSubtitleTrackId: number | null;
+    };
 
 export interface LoadTrackOptions {
   readonly startPositionMs?: number;
@@ -105,8 +113,10 @@ export interface MediaPlaybackPort {
   listAudioDevices(): Promise<readonly AudioOutputDevice[]>;
   setAudioDevice(deviceId: string): Promise<void>;
   setAudioExclusive(enabled: boolean): Promise<void>;
+  setAudioBitstreamPassthrough(enabled: boolean): Promise<void>;
   setGapless(enabled: boolean): Promise<void>;
   setReplayGain(mode: ReplayGainMode): Promise<void>;
+  setHdrToneMapping(enabled: boolean): Promise<void>;
   setEq(enabled: boolean, bands: readonly EqBandConfig[]): Promise<void>;
   selectAudioTrack(streamId: number): Promise<void>;
   selectSubtitleTrack(streamId: number | null): Promise<void>;

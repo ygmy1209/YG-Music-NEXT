@@ -1,16 +1,19 @@
 import { createReadStream, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import type { KeyboardInputEvent } from '@yg-music/core';
 import type {
   MediaFilterMode,
   PlaybackSource,
   PlayMode,
+  ShortcutAction,
   TrackEditableMetadata,
 } from '@yg-music/shared';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
 import {
+  type AppSettingsPatch,
   IPC_CHANNELS,
   type LibrarySection,
   type WebMediaRendererEvent,
@@ -314,8 +317,14 @@ function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.SEEK_TO, async (_evt, positionMs: number) =>
     activeRuntime.seekTo(positionMs),
   );
+  ipcMain.handle(IPC_CHANNELS.SEEK_BY_DELTA, async (_evt, deltaMs: number) =>
+    activeRuntime.seekByDelta(deltaMs),
+  );
   ipcMain.handle(IPC_CHANNELS.SET_VOLUME, async (_evt, volume: number) =>
     activeRuntime.setVolume(volume),
+  );
+  ipcMain.handle(IPC_CHANNELS.ADJUST_VOLUME_BY, async (_evt, delta: number) =>
+    activeRuntime.adjustVolumeBy(delta),
   );
   ipcMain.handle(IPC_CHANNELS.TOGGLE_MUTE, async () => activeRuntime.toggleMute());
   ipcMain.handle(IPC_CHANNELS.CYCLE_PLAY_MODE, async () => activeRuntime.cyclePlayMode());
@@ -329,16 +338,122 @@ function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.SET_AUDIO_DEVICE, async (_evt, deviceId: string) =>
     activeRuntime.setAudioDevice(deviceId),
   );
+  ipcMain.handle(IPC_CHANNELS.SELECT_AUDIO_TRACK, async (_evt, streamId: number) =>
+    activeRuntime.selectAudioTrack(streamId),
+  );
+  ipcMain.handle(IPC_CHANNELS.SELECT_SUBTITLE_TRACK, async (_evt, streamId: number | null) =>
+    activeRuntime.selectSubtitleTrack(streamId),
+  );
   ipcMain.handle(IPC_CHANNELS.SET_VIDEO_VIEWPORT, async (_evt, width: number, height: number) => {
     activeRuntime.setVideoViewport(width, height);
   });
+
+  ipcMain.handle(IPC_CHANNELS.UPDATE_SETTINGS, async (_evt, patch: AppSettingsPatch) =>
+    activeRuntime.updateSettings(patch),
+  );
+  ipcMain.handle(IPC_CHANNELS.SELECT_THEME, async (_evt, themeId: string) =>
+    activeRuntime.selectTheme(themeId),
+  );
+  ipcMain.handle(IPC_CHANNELS.IMPORT_THEME_JSON, async (_evt, rawJson: string) =>
+    activeRuntime.importThemeJson(rawJson),
+  );
+  ipcMain.handle(IPC_CHANNELS.IMPORT_THEME_DIALOG, async () => {
+    if (mainWindow === null) {
+      return {
+        ok: false,
+        canceled: true,
+        theme: null,
+        error: null,
+        snapshot: await activeRuntime.getSnapshot(),
+      };
+    }
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '导入自定义 JSON 主题配置',
+      properties: ['openFile'],
+      filters: [{ name: '摇光主题配置 (*.json)', extensions: ['json'] }],
+    });
+    const filePath = picked.filePaths[0];
+    if (picked.canceled || filePath === undefined) {
+      return {
+        ok: false,
+        canceled: true,
+        theme: null,
+        error: null,
+        snapshot: await activeRuntime.getSnapshot(),
+      };
+    }
+    try {
+      const rawJson = await readFile(filePath, 'utf8');
+      return activeRuntime.importThemeJson(rawJson);
+    } catch (error) {
+      return {
+        ok: false,
+        canceled: false,
+        theme: null,
+        error: `无法读取主题文件：${error instanceof Error ? error.message : String(error)}`,
+        snapshot: await activeRuntime.getSnapshot(),
+      };
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.EXPORT_THEME_DIALOG, async (_evt, themeId: string) => {
+    if (mainWindow === null) {
+      return { ok: false, canceled: true, filePath: null, error: null };
+    }
+    const serialized = activeRuntime.serializeThemeForExport(themeId);
+    const saved = await dialog.showSaveDialog(mainWindow, {
+      title: '导出主题 JSON 配置文件',
+      defaultPath: `${themeId}.yg-theme.json`,
+      filters: [{ name: '摇光主题配置 (*.json)', extensions: ['json'] }],
+    });
+    if (saved.canceled || saved.filePath === undefined || saved.filePath.length === 0) {
+      return { ok: false, canceled: true, filePath: null, error: null };
+    }
+    try {
+      await writeFile(saved.filePath, serialized, 'utf8');
+      return { ok: true, canceled: false, filePath: saved.filePath, error: null };
+    } catch (error) {
+      return {
+        ok: false,
+        canceled: false,
+        filePath: null,
+        error: `导出主题失败：${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.DELETE_CUSTOM_THEME, async (_evt, themeId: string) =>
+    activeRuntime.deleteCustomTheme(themeId),
+  );
+
+  ipcMain.handle(IPC_CHANNELS.SET_SHORTCUTS_ENABLED, async (_evt, enabled: boolean) =>
+    activeRuntime.setShortcutsEnabled(enabled),
+  );
+  ipcMain.handle(IPC_CHANNELS.START_SHORTCUT_RECORDING, async (_evt, action: ShortcutAction) =>
+    activeRuntime.startShortcutRecording(action),
+  );
+  ipcMain.handle(IPC_CHANNELS.CANCEL_SHORTCUT_RECORDING, async () =>
+    activeRuntime.cancelShortcutRecording(),
+  );
+  ipcMain.handle(IPC_CHANNELS.RECORD_SHORTCUT_KEY, async (_evt, event: KeyboardInputEvent) =>
+    activeRuntime.recordShortcutKey(event),
+  );
+  ipcMain.handle(IPC_CHANNELS.CLEAR_SHORTCUT_BINDING, async (_evt, action: ShortcutAction) =>
+    activeRuntime.clearShortcutBinding(action),
+  );
+  ipcMain.handle(IPC_CHANNELS.RESET_SHORTCUTS, async () =>
+    activeRuntime.resetShortcutsToDefaults(),
+  );
+
   ipcMain.handle(IPC_CHANNELS.WINDOW_MINIMIZE, async () => desktopHost.minimizeWindow());
   ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, async () =>
     desktopHost.toggleMaximizeFromAnyState(),
   );
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, async () =>
+    activeRuntime.toggleFullscreen(),
+  );
   ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, async () => {
     mainWindow?.close();
   });
+  ipcMain.handle(IPC_CHANNELS.APP_QUIT, async () => activeRuntime.quitApp());
 
   ipcMain.on(IPC_CHANNELS.WEB_MEDIA_EVENT, (_evt, event: WebMediaRendererEvent) => {
     activeRuntime.handleWebMediaEvent(event);
@@ -400,6 +515,14 @@ async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<Brows
 
   win.on('blur', () => {
     void activeRuntime.handleWindowBlur();
+  });
+
+  win.on('enter-full-screen', () => {
+    activeRuntime.setFullscreenState(true);
+  });
+
+  win.on('leave-full-screen', () => {
+    activeRuntime.setFullscreenState(false);
   });
 
   win.on('closed', () => {
@@ -480,7 +603,30 @@ async function bootstrap(): Promise<void> {
           let artistCount = 0;
           let duplicateIntercepted = false;
           let trackDetailOk = false;
+          let themeSwitchOk = false;
+          let bitstreamToggleOk = false;
+          let shortcutConflictOk = false;
           if (${runImportAndPlay ? 'true' : 'false'} && state.sampleMediaDir) {
+            // 验证 Milestone 5B 纯 JSON 主题切换 + 实验性源码直通开关 + ShortcutManager 录制冲突拦截
+            const switchedTheme = await window.ygMusic.selectTheme('porcelain-mist');
+            const restoredTheme = await window.ygMusic.selectTheme('cyan-mist');
+            themeSwitchOk = switchedTheme.theme.id === 'porcelain-mist' && restoredTheme.theme.id === 'cyan-mist';
+
+            const passthroughOn = await window.ygMusic.updateSettings({
+              playback: { audioBitstreamPassthrough: true, eqEnabled: true },
+            });
+            const passthroughOff = await window.ygMusic.updateSettings({
+              playback: { audioBitstreamPassthrough: false, eqEnabled: false },
+            });
+            bitstreamToggleOk =
+              passthroughOn.config.playback.audioBitstreamPassthrough === true &&
+              passthroughOff.config.playback.audioBitstreamPassthrough === false;
+
+            await window.ygMusic.startShortcutRecording('minimizeWindow');
+            const conflictRec = await window.ygMusic.recordShortcutKey({ key: ' ', code: 'Space' });
+            shortcutConflictOk = conflictRec.result.kind === 'recording-conflict';
+            await window.ygMusic.resetShortcutsToDefaults();
+
             const imported = await window.ygMusic.importPaths([state.sampleMediaDir], 'builtin_all');
             importedCount = imported.addedCount;
             albumCount = imported.snapshot.albums.length;
@@ -541,6 +687,9 @@ async function bootstrap(): Promise<void> {
             artistCount,
             duplicateIntercepted,
             trackDetailOk,
+            themeSwitchOk,
+            bitstreamToggleOk,
+            shortcutConflictOk,
             playedAtmosM4a,
             playedFlac,
             playedAtmosMp4,

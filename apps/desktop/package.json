@@ -20,6 +20,7 @@
     "better-sqlite3": "catalog:",
     "drizzle-orm": "catalog:",
     "lucide-react": "catalog:",
+    "motion": "^14.14.0",
     "pinyin-pro": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

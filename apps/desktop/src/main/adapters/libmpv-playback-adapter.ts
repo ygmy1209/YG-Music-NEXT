@@ -9,6 +9,8 @@ import {
 import type {
   AudioOutputDevice,
   EqBandConfig,
+  LiveMediaTrackItem,
+  LiveMediaTracksState,
   ReplayGainMode,
   TrackRecord,
 } from '@yg-music/shared';
@@ -16,6 +18,105 @@ import type {
 interface RawMpvAudioDevice {
   readonly name?: string;
   readonly description?: string;
+}
+
+interface RawMpvTrackEntry {
+  readonly id?: number;
+  readonly type?: string;
+  readonly title?: string;
+  readonly lang?: string;
+  readonly codec?: string;
+  readonly selected?: boolean;
+  readonly external?: boolean;
+  readonly 'demux-channel-count'?: number;
+  readonly 'demux-samplerate'?: number;
+}
+
+export const BITSTREAM_PASSTHROUGH_CODECS = 'ac3,eac3,truehd,dts,dts-hd';
+
+export const EMPTY_LIVE_TRACKS: LiveMediaTracksState = {
+  audioTracks: [],
+  subtitleTracks: [],
+  activeAudioTrackId: null,
+  activeSubtitleTrackId: null,
+};
+
+export function parseMpvTrackList(rawJson: string | null | undefined): LiveMediaTracksState {
+  if (rawJson == null || rawJson.trim().length === 0) {
+    return EMPTY_LIVE_TRACKS;
+  }
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!Array.isArray(parsed)) {
+      return EMPTY_LIVE_TRACKS;
+    }
+
+    const audioTracks: LiveMediaTrackItem[] = [];
+    const subtitleTracks: LiveMediaTrackItem[] = [];
+    let activeAudioTrackId: number | null = null;
+    let activeSubtitleTrackId: number | null = null;
+
+    for (const raw of parsed as RawMpvTrackEntry[]) {
+      const id = typeof raw?.id === 'number' && Number.isFinite(raw.id) ? raw.id : null;
+      const type = raw?.type;
+      if (id === null || (type !== 'audio' && type !== 'sub')) {
+        continue;
+      }
+      const selected = raw.selected === true;
+      const lang =
+        typeof raw.lang === 'string' && raw.lang.trim().length > 0 ? raw.lang.trim() : null;
+      const codec =
+        typeof raw.codec === 'string' && raw.codec.trim().length > 0 ? raw.codec.trim() : null;
+      const rawTitle =
+        typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title.trim() : null;
+      const fallbackLabel =
+        type === 'audio'
+          ? `音轨 #${id}${lang !== null ? ` (${lang})` : ''}`
+          : `字幕 #${id}${lang !== null ? ` (${lang})` : ''}`;
+
+      const channels =
+        typeof raw['demux-channel-count'] === 'number' && raw['demux-channel-count'] > 0
+          ? raw['demux-channel-count']
+          : null;
+      const sampleRateHz =
+        typeof raw['demux-samplerate'] === 'number' && raw['demux-samplerate'] > 0
+          ? raw['demux-samplerate']
+          : null;
+
+      const item: LiveMediaTrackItem = {
+        id,
+        type,
+        title: rawTitle ?? fallbackLabel,
+        lang,
+        codec,
+        selected,
+        external: raw.external === true,
+        channels,
+        sampleRateHz,
+      };
+
+      if (type === 'audio') {
+        audioTracks.push(item);
+        if (selected) {
+          activeAudioTrackId = id;
+        }
+      } else {
+        subtitleTracks.push(item);
+        if (selected) {
+          activeSubtitleTrackId = id;
+        }
+      }
+    }
+
+    return {
+      audioTracks,
+      subtitleTracks,
+      activeAudioTrackId,
+      activeSubtitleTrackId,
+    };
+  } catch {
+    return EMPTY_LIVE_TRACKS;
+  }
 }
 
 export interface LibmpvPlaybackAdapterOptions {
@@ -141,6 +242,17 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
     return this.player.getPropertyString('track-list');
   }
 
+  public getLiveTracks(): LiveMediaTracksState {
+    return parseMpvTrackList(this.getTrackListJson());
+  }
+
+  public getAudioSpdifValue(): string {
+    if (this.destroyed) {
+      return '';
+    }
+    return this.player.getPropertyString('audio-spdif') ?? '';
+  }
+
   public destroy(): void {
     if (this.destroyed) {
       return;
@@ -239,6 +351,15 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
     }
   }
 
+  public async setAudioBitstreamPassthrough(enabled: boolean): Promise<void> {
+    this.ensureAlive();
+    try {
+      this.player.setPropertyString('audio-spdif', enabled ? BITSTREAM_PASSTHROUGH_CODECS : '');
+    } catch {
+      // 部分虚拟输出或不支持源码直通的音频后端会忽略 audio-spdif，不中断播放
+    }
+  }
+
   public async setGapless(enabled: boolean): Promise<void> {
     this.ensureAlive();
     this.player.setPropertyString('gapless-audio', enabled ? 'yes' : 'no');
@@ -250,6 +371,15 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
     this.player.setPropertyString('replaygain', mapped);
   }
 
+  public async setHdrToneMapping(enabled: boolean): Promise<void> {
+    this.ensureAlive();
+    try {
+      this.player.setPropertyString('tone-mapping', enabled ? 'auto' : 'clip');
+    } catch {
+      // 软件离屏渲染环境下若不支持高级色调映射算法则安全降级
+    }
+  }
+
   public async setEq(enabled: boolean, bands: readonly EqBandConfig[]): Promise<void> {
     this.ensureAlive();
     const graph = buildEqFilterGraph(enabled, bands);
@@ -259,11 +389,15 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
   public async selectAudioTrack(streamId: number): Promise<void> {
     this.ensureAlive();
     this.player.setPropertyString('aid', String(streamId));
+    const tracks = this.getLiveTracks();
+    this.emit({ type: 'tracks-changed', ...tracks });
   }
 
   public async selectSubtitleTrack(streamId: number | null): Promise<void> {
     this.ensureAlive();
     this.player.setPropertyString('sid', streamId === null ? 'no' : String(streamId));
+    const tracks = this.getLiveTracks();
+    this.emit({ type: 'tracks-changed', ...tracks });
   }
 
   public subscribe(listener: (event: PlaybackEvent) => void): () => void {
@@ -299,6 +433,7 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
           this.currentDurationMs = Math.max(0, Math.round(event.durationMs));
         }
         this.emit({ type: 'status', status: this.isPaused ? 'paused' : 'playing' });
+        this.emit({ type: 'tracks-changed', ...this.getLiveTracks() });
         break;
       }
       case 'duration': {
@@ -356,6 +491,13 @@ export class LibmpvPlaybackAdapter implements MediaPlaybackPort {
         this.emit({
           type: 'audio-devices-changed',
           devices: parseAudioDeviceList(event.jsonPayload),
+        });
+        break;
+      }
+      case 'tracks-changed': {
+        this.emit({
+          type: 'tracks-changed',
+          ...parseMpvTrackList(event.jsonPayload),
         });
         break;
       }

@@ -19,8 +19,10 @@ export class FakePlaybackEngine implements MediaPlaybackPort {
   public muted = false;
   public audioDeviceId = 'default';
   public audioExclusive = false;
+  public audioBitstreamPassthrough = false;
   public gapless = true;
   public replayGain: ReplayGainMode = 'off';
+  public hdrToneMapping = true;
   public eqEnabled = false;
   public eqBands: readonly EqBandConfig[] = [];
   public selectedAudioTrackId: number | null = null;
@@ -95,12 +97,20 @@ export class FakePlaybackEngine implements MediaPlaybackPort {
     this.audioExclusive = enabled;
   }
 
+  public async setAudioBitstreamPassthrough(enabled: boolean): Promise<void> {
+    this.audioBitstreamPassthrough = enabled;
+  }
+
   public async setGapless(enabled: boolean): Promise<void> {
     this.gapless = enabled;
   }
 
   public async setReplayGain(mode: ReplayGainMode): Promise<void> {
     this.replayGain = mode;
+  }
+
+  public async setHdrToneMapping(enabled: boolean): Promise<void> {
+    this.hdrToneMapping = enabled;
   }
 
   public async setEq(enabled: boolean, bands: readonly EqBandConfig[]): Promise<void> {

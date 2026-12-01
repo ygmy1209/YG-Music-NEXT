@@ -125,6 +125,25 @@ export interface AudioOutputDevice {
   readonly supportsExclusive: boolean;
 }
 
+export interface LiveMediaTrackItem {
+  readonly id: number;
+  readonly type: 'audio' | 'sub' | 'video';
+  readonly title: string;
+  readonly lang: string | null;
+  readonly codec: string | null;
+  readonly selected: boolean;
+  readonly external: boolean;
+  readonly channels: number | null;
+  readonly sampleRateHz: number | null;
+}
+
+export interface LiveMediaTracksState {
+  readonly audioTracks: readonly LiveMediaTrackItem[];
+  readonly subtitleTracks: readonly LiveMediaTrackItem[];
+  readonly activeAudioTrackId: number | null;
+  readonly activeSubtitleTrackId: number | null;
+}
+
 export interface LyricSyllable {
   readonly startMs: number;
   readonly endMs: number;

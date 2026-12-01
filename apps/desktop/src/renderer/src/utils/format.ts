@@ -1,4 +1,4 @@
-import type { ThemeConfig, TrackRecord } from '@yg-music/shared';
+import type { AppConfig, ThemeConfig, TrackRecord } from '@yg-music/shared';
 
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) {
@@ -66,9 +66,34 @@ export function buildTrackBadges(track: TrackRecord): readonly string[] {
   return badges.slice(0, 3);
 }
 
-export function applyThemeTokensToRoot(theme: ThemeConfig): void {
+const DEFAULT_FONT_STACK =
+  '"Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif';
+
+const FONT_FAMILY_MAP: Readonly<Record<string, string>> = {
+  default: DEFAULT_FONT_STACK,
+  'yahei-sc': '"Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif',
+  'harmony-clean':
+    '"HarmonyOS Sans SC", "MiSans", "PingFang SC", "Segoe UI Variable", system-ui, sans-serif',
+  'geek-mono': '"JetBrains Mono", "Cascadia Code", "SF Mono", "Microsoft YaHei UI", monospace',
+};
+
+export function resolveFontFamilyStack(fontFamily: string): string {
+  const mapped = FONT_FAMILY_MAP[fontFamily];
+  if (mapped !== undefined) {
+    return mapped;
+  }
+  const trimmed = fontFamily.trim();
+  if (trimmed.length === 0) {
+    return DEFAULT_FONT_STACK;
+  }
+  return `"${trimmed.replaceAll('"', '')}", ${DEFAULT_FONT_STACK}`;
+}
+
+export function applyThemeTokensToRoot(theme: ThemeConfig, general?: AppConfig['general']): void {
   const root = document.documentElement;
   const t = theme.tokens;
+  root.dataset.appearance = theme.appearance;
+  root.style.colorScheme = theme.appearance;
   root.style.setProperty('--yg-surface-base', t.surfaceBase);
   root.style.setProperty('--yg-surface-elevated', t.surfaceElevated);
   root.style.setProperty('--yg-surface-hover', t.surfaceHover);
@@ -88,6 +113,12 @@ export function applyThemeTokensToRoot(theme: ThemeConfig): void {
   root.style.setProperty('--yg-radius-md', `${t.radiusMdPx}px`);
   root.style.setProperty('--yg-radius-lg', `${t.radiusLgPx}px`);
   root.style.setProperty('--yg-shadow-floating', t.shadowFloating);
+
+  if (general !== undefined) {
+    root.dataset.animations = general.enableAnimations ? 'on' : 'off';
+    root.style.fontSize = `${general.fontSizePx}px`;
+    root.style.setProperty('--yg-font-family', resolveFontFamilyStack(general.fontFamily));
+  }
 }
 
 export function getArtworkUrl(artworkHash: string | null): string | null {

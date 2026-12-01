@@ -1,22 +1,31 @@
-import type { ContextMenuScope } from '@yg-music/core';
+import type { ContextMenuScope, KeyboardInputEvent } from '@yg-music/core';
 import {
   type MediaFilterMode,
   type PlaybackSource,
   type PlaylistRecord,
   type PlayMode,
+  type ShortcutAction,
   SYSTEM_ALL_PLAYLIST_ID,
   type TrackRecord,
 } from '@yg-music/shared';
 import { create } from 'zustand';
 import type {
+  AppSettingsPatch,
   DesktopAppSnapshot,
   LibrarySection,
   PlaylistMutationResponseDto,
+  ShortcutDispatchResponseDto,
 } from '../../../shared/ipc-contract.ts';
 import { applyThemeTokensToRoot } from '../utils/format.ts';
+import {
+  type AmbientPalette,
+  applyStageAmbientPalette,
+  extractAmbientPaletteFromArtwork,
+} from '../utils/oklch-ambient.ts';
 import { trackListMachine } from './track-list-machine.ts';
 
 export type WorkspaceViewMode = 'library' | 'stage';
+export type SettingsTabId = 'general' | 'appearance' | 'playback' | 'shortcuts';
 
 export interface ContextMenuUiState {
   readonly x: number;
@@ -45,6 +54,43 @@ export interface DeletePlaylistConfirmModalState {
 
 let lastSyncedCollectionKey: string | null = null;
 let lastSyncedTracks: readonly TrackRecord[] = [];
+let lastAmbientKey: string | null = null;
+let ambientExtractEpoch = 0;
+
+function applySnapshotThemeAndTracks(
+  snapshot: DesktopAppSnapshot,
+  onAmbientReady: (palette: AmbientPalette | null) => void,
+): void {
+  applyThemeTokensToRoot(snapshot.theme, snapshot.config.general);
+  syncTrackListMachineFromSnapshot(snapshot);
+
+  const hash = snapshot.playback.currentTrack?.artworkHash ?? null;
+  const ambientKey = `${hash ?? 'none'}:${snapshot.theme.id}:${snapshot.theme.appearance}`;
+  if (ambientKey === lastAmbientKey) {
+    return;
+  }
+  lastAmbientKey = ambientKey;
+  ambientExtractEpoch += 1;
+  const currentEpoch = ambientExtractEpoch;
+
+  if (hash === null) {
+    applyStageAmbientPalette(null, snapshot.theme);
+    onAmbientReady(null);
+    return;
+  }
+
+  void extractAmbientPaletteFromArtwork(
+    hash,
+    `yg-artwork://cover/${hash}`,
+    snapshot.theme.appearance,
+  ).then((palette) => {
+    if (currentEpoch !== ambientExtractEpoch) {
+      return;
+    }
+    applyStageAmbientPalette(palette, snapshot.theme);
+    onAmbientReady(palette);
+  });
+}
 
 function computeCollectionKey(snapshot: DesktopAppSnapshot): string {
   const nav = snapshot.navigation;
@@ -117,6 +163,7 @@ export function getActivePlaybackSource(snapshot: DesktopAppSnapshot | null): Pl
 
 interface DesktopUiState {
   readonly snapshot: DesktopAppSnapshot | null;
+  readonly ambientPalette: AmbientPalette | null;
   readonly viewMode: WorkspaceViewMode;
   readonly importing: boolean;
   readonly statusBanner: string | null;
@@ -129,6 +176,8 @@ interface DesktopUiState {
   readonly removeConfirmModal: RemoveTracksConfirmModalState | null;
   readonly deletePlaylistModal: DeletePlaylistConfirmModalState | null;
   readonly queueDrawerOpen: boolean;
+  readonly settingsModalOpen: boolean;
+  readonly settingsTab: SettingsTabId;
 
   readonly setSnapshot: (snapshot: DesktopAppSnapshot) => void;
   readonly setViewMode: (mode: WorkspaceViewMode) => void;
@@ -146,6 +195,9 @@ interface DesktopUiState {
   readonly openDeletePlaylistModal: (modal: DeletePlaylistConfirmModalState) => void;
   readonly closeDeletePlaylistModal: () => void;
   readonly setQueueDrawerOpen: (open: boolean) => void;
+  readonly openSettingsModal: (tab?: SettingsTabId) => void;
+  readonly closeSettingsModal: () => void;
+  readonly setSettingsTab: (tab: SettingsTabId) => void;
 
   // 核心桥接动作
   readonly bootstrap: () => Promise<void>;
@@ -193,15 +245,35 @@ interface DesktopUiState {
   readonly togglePlayPause: () => Promise<void>;
   readonly playNext: () => Promise<void>;
   readonly playPrevious: () => Promise<void>;
+  readonly seekByDelta: (deltaMs: number) => Promise<void>;
+  readonly adjustVolumeBy: (delta: number) => Promise<void>;
   readonly cyclePlayMode: () => Promise<void>;
   readonly setPlayMode: (mode: PlayMode) => Promise<void>;
   readonly setMediaFilter: (filter: MediaFilterMode) => Promise<void>;
   readonly setAudioDevice: (deviceId: string) => Promise<void>;
   readonly refreshAudioDevices: () => Promise<void>;
+  readonly selectAudioTrack: (streamId: number) => Promise<void>;
+  readonly selectSubtitleTrack: (streamId: number | null) => Promise<void>;
+  readonly toggleFullscreen: () => Promise<void>;
+
+  // 设置、纯 JSON 主题与 11 项快捷键控制
+  readonly updateSettings: (patch: AppSettingsPatch) => Promise<void>;
+  readonly selectTheme: (themeId: string) => Promise<void>;
+  readonly importThemeDialog: () => Promise<void>;
+  readonly exportThemeDialog: (themeId: string) => Promise<void>;
+  readonly deleteCustomTheme: (themeId: string) => Promise<void>;
+  readonly setShortcutsEnabled: (enabled: boolean) => Promise<void>;
+  readonly startShortcutRecording: (action: ShortcutAction) => Promise<void>;
+  readonly cancelShortcutRecording: () => Promise<void>;
+  readonly recordShortcutKey: (event: KeyboardInputEvent) => Promise<ShortcutDispatchResponseDto>;
+  readonly clearShortcutBinding: (action: ShortcutAction) => Promise<void>;
+  readonly resetShortcutsToDefaults: () => Promise<void>;
+  readonly quitApp: () => Promise<void>;
 }
 
 export const useDesktopStore = create<DesktopUiState>((set, get) => ({
   snapshot: null,
+  ambientPalette: null,
   viewMode: 'library',
   importing: false,
   statusBanner: null,
@@ -213,10 +285,11 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
   removeConfirmModal: null,
   deletePlaylistModal: null,
   queueDrawerOpen: false,
+  settingsModalOpen: false,
+  settingsTab: 'general',
 
   setSnapshot: (snapshot) => {
-    applyThemeTokensToRoot(snapshot.theme);
-    syncTrackListMachineFromSnapshot(snapshot);
+    applySnapshotThemeAndTracks(snapshot, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot });
   },
 
@@ -243,11 +316,24 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
   openDeletePlaylistModal: (deletePlaylistModal) => set({ deletePlaylistModal, contextMenu: null }),
   closeDeletePlaylistModal: () => set({ deletePlaylistModal: null }),
   setQueueDrawerOpen: (queueDrawerOpen) => set({ queueDrawerOpen }),
+  openSettingsModal: (tab) =>
+    set((prev) => ({
+      settingsModalOpen: true,
+      settingsTab: tab ?? prev.settingsTab,
+      contextMenu: null,
+    })),
+  closeSettingsModal: () => {
+    const rec = get().snapshot?.shortcutState.recordingAction;
+    if (rec !== null && rec !== undefined) {
+      void window.ygMusic.cancelShortcutRecording();
+    }
+    set({ settingsModalOpen: false });
+  },
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
 
   bootstrap: async () => {
     const initial = await window.ygMusic.getBootstrapState();
-    applyThemeTokensToRoot(initial.theme);
-    syncTrackListMachineFromSnapshot(initial);
+    applySnapshotThemeAndTracks(initial, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: initial });
   },
 
@@ -451,7 +537,7 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
   playTrackFromSource: async (source, trackId, orderedTrackIds) => {
     const targetTrack = get().snapshot?.activeTracks.find((t) => t.id === trackId);
     const next = await window.ygMusic.playTrackFromSource(source, trackId, orderedTrackIds);
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({
       snapshot: next,
       contextMenu: null,
@@ -461,32 +547,40 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
 
   playAllFromSource: async (source, orderedTrackIds) => {
     const next = await window.ygMusic.playAllFromSource(source, orderedTrackIds);
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: next, contextMenu: null });
   },
 
   selectTrackInQueue: async (trackId) => {
     const next = await window.ygMusic.selectTrackInQueue(trackId);
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: next });
   },
 
   togglePlayPause: async () => {
     const next = await window.ygMusic.togglePlayPause();
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: next });
   },
 
   playNext: async () => {
     const next = await window.ygMusic.playNext();
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: next });
   },
 
   playPrevious: async () => {
     const next = await window.ygMusic.playPrevious();
-    syncTrackListMachineFromSnapshot(next);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
     set({ snapshot: next });
+  },
+
+  seekByDelta: async (deltaMs) => {
+    await window.ygMusic.seekByDelta(deltaMs);
+  },
+
+  adjustVolumeBy: async (delta) => {
+    await window.ygMusic.adjustVolumeBy(delta);
   },
 
   cyclePlayMode: async () => {
@@ -519,5 +613,105 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
     if (current !== null) {
       set({ snapshot: { ...current, audioDevices: devices } });
     }
+  },
+
+  selectAudioTrack: async (streamId) => {
+    const next = await window.ygMusic.selectAudioTrack(streamId);
+    set({ snapshot: next, statusBanner: `已切换至音轨 #${streamId}` });
+  },
+
+  selectSubtitleTrack: async (streamId) => {
+    const next = await window.ygMusic.selectSubtitleTrack(streamId);
+    set({
+      snapshot: next,
+      statusBanner: streamId === null ? '已关闭字幕显示' : `已切换至字幕轨 #${streamId}`,
+    });
+  },
+
+  toggleFullscreen: async () => {
+    const next = await window.ygMusic.toggleFullscreen();
+    set({ snapshot: next });
+  },
+
+  updateSettings: async (patch) => {
+    const next = await window.ygMusic.updateSettings(patch);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
+    set({ snapshot: next });
+  },
+
+  selectTheme: async (themeId) => {
+    const next = await window.ygMusic.selectTheme(themeId);
+    applySnapshotThemeAndTracks(next, (ambientPalette) => set({ ambientPalette }));
+    set({ snapshot: next, statusBanner: `已切换主题「${next.theme.name}」` });
+  },
+
+  importThemeDialog: async () => {
+    const result = await window.ygMusic.importThemeDialog();
+    applySnapshotThemeAndTracks(result.snapshot, (ambientPalette) => set({ ambientPalette }));
+    set({ snapshot: result.snapshot });
+    if (result.canceled) {
+      return;
+    }
+    if (result.ok && result.theme !== null) {
+      set({ statusBanner: `已导入并应用主题「${result.theme.name}」` });
+    } else if (result.error !== null) {
+      set({ statusBanner: result.error });
+    }
+  },
+
+  exportThemeDialog: async (themeId) => {
+    const result = await window.ygMusic.exportThemeDialog(themeId);
+    if (result.canceled) {
+      return;
+    }
+    if (result.ok) {
+      set({ statusBanner: '主题 JSON 配置文件已成功导出' });
+    } else if (result.error !== null) {
+      set({ statusBanner: result.error });
+    }
+  },
+
+  deleteCustomTheme: async (themeId) => {
+    const result = await window.ygMusic.deleteCustomTheme(themeId);
+    applySnapshotThemeAndTracks(result.snapshot, (ambientPalette) => set({ ambientPalette }));
+    set({
+      snapshot: result.snapshot,
+      statusBanner: result.ok ? '已删除自定义主题' : (result.error ?? '删除主题失败'),
+    });
+  },
+
+  setShortcutsEnabled: async (enabled) => {
+    const next = await window.ygMusic.setShortcutsEnabled(enabled);
+    set({ snapshot: next });
+  },
+
+  startShortcutRecording: async (action) => {
+    const next = await window.ygMusic.startShortcutRecording(action);
+    set({ snapshot: next });
+  },
+
+  cancelShortcutRecording: async () => {
+    const next = await window.ygMusic.cancelShortcutRecording();
+    set({ snapshot: next });
+  },
+
+  recordShortcutKey: async (event) => {
+    const response = await window.ygMusic.recordShortcutKey(event);
+    set({ snapshot: response.snapshot });
+    return response;
+  },
+
+  clearShortcutBinding: async (action) => {
+    const next = await window.ygMusic.clearShortcutBinding(action);
+    set({ snapshot: next, statusBanner: '已清除该项快捷键绑定' });
+  },
+
+  resetShortcutsToDefaults: async () => {
+    const next = await window.ygMusic.resetShortcutsToDefaults();
+    set({ snapshot: next, statusBanner: '已恢复全部 11 项默认快捷键' });
+  },
+
+  quitApp: async () => {
+    await window.ygMusic.quitApp();
   },
 }));
