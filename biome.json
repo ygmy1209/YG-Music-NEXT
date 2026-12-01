@@ -13,6 +13,7 @@
       "!**/out",
       "!**/coverage",
       "!**/target",
+      "!**/binding",
       "!**/tmp",
       "!**/.vitest",
       "!**/*.md",

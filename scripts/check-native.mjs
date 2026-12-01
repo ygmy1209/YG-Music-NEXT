@@ -40,8 +40,9 @@ console.log(`[INFO] Detected ${probe.stdout.trim()} — verifying packages/nativ
 
 const commands = [
   ['fmt', '--all', '--', '--check'],
-  ['clippy', '--all-targets', '--', '-D', 'warnings'],
-  ['test'],
+  ['clippy', '--lib', '--', '-D', 'warnings'],
+  ['clippy', '--tests', '--features', 'test-noop', '--', '-D', 'warnings'],
+  ['test', '--features', 'test-noop'],
 ];
 
 for (const args of commands) {

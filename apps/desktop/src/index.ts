@@ -1,11 +1,14 @@
 import { SYSTEM_ALL_PLAYLIST_DEFAULT_NAME } from '@yg-music/shared';
 
+export * from './main/adapters/file-config-storage-adapter.ts';
+export * from './main/adapters/native-metadata-adapter.ts';
+export * from './main/adapters/sqlite-library-adapter.ts';
+export * from './main/db/pinyin-sort.ts';
+export * from './main/db/schema.ts';
+
 /**
- * @yg-music/desktop 桌面宿主壳层工作区占位入口。
- * Milestone 4 将按分层边界接入 Electron (electron-vite)：
- * - src/main     : SQLite WAL 曲库适配层、原子配置存储、libmpv 宿主、SMTC/MPRIS2
- * - src/preload  : 最小权限 ContextBridge 类型安全白名单
- * - src/renderer : React 19 + Tailwind CSS v4 + GPU 共享纹理 Canvas + 转场注册表
+ * @yg-music/desktop 桌面宿主层入口（Milestone 3 已完成 SQLite WAL / 原子配置 / 原生元数据适配层）。
+ * Milestone 4 将在此接入 Electron (electron-vite) 窗口宿主与 React 19 极简可播界面。
  */
 export const DESKTOP_BOOTSTRAP_MARKER = {
   appName: '摇光音乐 (YG-Music-NEXT)',

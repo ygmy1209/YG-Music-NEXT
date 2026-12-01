@@ -10,6 +10,12 @@
   "dependencies": {
     "@yg-music/core": "workspace:*",
     "@yg-music/native": "workspace:*",
-    "@yg-music/shared": "workspace:*"
+    "@yg-music/shared": "workspace:*",
+    "better-sqlite3": "catalog:",
+    "drizzle-orm": "catalog:",
+    "pinyin-pro": "catalog:"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "catalog:"
   }
 }

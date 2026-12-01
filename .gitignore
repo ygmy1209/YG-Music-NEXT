@@ -13,6 +13,7 @@ coverage/
 # Rust / Native addons
 target/
 *.node
+packages/native/binding/
 
 # OS generated files
 .DS_Store

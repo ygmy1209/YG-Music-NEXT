@@ -10,7 +10,16 @@
       "default": "./src/index.ts"
     }
   },
+  "napi": {
+    "binaryName": "yg-music-native",
+    "packageName": "@yg-music/native"
+  },
   "scripts": {
+    "build": "napi build --platform --release --output-dir ./binding",
+    "build:debug": "napi build --platform --output-dir ./binding",
     "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "catalog:"
   }
 }
