@@ -268,6 +268,11 @@ interface DesktopUiState {
   readonly recordShortcutKey: (event: KeyboardInputEvent) => Promise<ShortcutDispatchResponseDto>;
   readonly clearShortcutBinding: (action: ShortcutAction) => Promise<void>;
   readonly resetShortcutsToDefaults: () => Promise<void>;
+  readonly refreshSystemFonts: () => Promise<void>;
+  readonly addWatchFolderDialog: () => Promise<void>;
+  readonly toggleWatchFolder: (folderId: string, enabled: boolean) => Promise<void>;
+  readonly removeWatchFolder: (folderId: string) => Promise<void>;
+  readonly rescanWatchFolders: (folderId?: string) => Promise<void>;
   readonly quitApp: () => Promise<void>;
 }
 
@@ -709,6 +714,77 @@ export const useDesktopStore = create<DesktopUiState>((set, get) => ({
   resetShortcutsToDefaults: async () => {
     const next = await window.ygMusic.resetShortcutsToDefaults();
     set({ snapshot: next, statusBanner: '已恢复全部 11 项默认快捷键' });
+  },
+
+  refreshSystemFonts: async () => {
+    const fonts = await window.ygMusic.listSystemFonts();
+    const current = get().snapshot;
+    if (current !== null) {
+      set({ snapshot: { ...current, systemFonts: fonts } });
+    }
+  },
+
+  addWatchFolderDialog: async () => {
+    set({ importing: true, statusBanner: '正在接入监控目录并执行初始扫描...' });
+    try {
+      const res = await window.ygMusic.addWatchFolderDialog();
+      syncTrackListMachineFromSnapshot(res.snapshot);
+      set({
+        snapshot: res.snapshot,
+        importing: false,
+        statusBanner: res.canceled
+          ? null
+          : res.ok
+            ? res.addedTrackCount > 0
+              ? `已添加监控目录，新增 ${res.addedTrackCount} 首曲目`
+              : '已添加后台监控目录，后续文件增删将自动增量同步'
+            : (res.error ?? '添加监控目录失败'),
+      });
+    } catch (error) {
+      set({
+        importing: false,
+        statusBanner: `添加监控目录失败：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  },
+
+  toggleWatchFolder: async (folderId, enabled) => {
+    const next = await window.ygMusic.toggleWatchFolder(folderId, enabled);
+    syncTrackListMachineFromSnapshot(next);
+    set({
+      snapshot: next,
+      statusBanner: enabled ? '已恢复该目录后台增量监控' : '已暂停该目录后台监控',
+    });
+  },
+
+  removeWatchFolder: async (folderId) => {
+    const next = await window.ygMusic.removeWatchFolder(folderId);
+    syncTrackListMachineFromSnapshot(next);
+    set({
+      snapshot: next,
+      statusBanner: '已移除监控目录（已入库曲目保持不变）',
+    });
+  },
+
+  rescanWatchFolders: async (folderId) => {
+    set({ importing: true, statusBanner: '正在后台增量同步监控目录...' });
+    try {
+      const res = await window.ygMusic.rescanWatchFolders(folderId);
+      syncTrackListMachineFromSnapshot(res.snapshot);
+      set({
+        snapshot: res.snapshot,
+        importing: false,
+        statusBanner:
+          res.addedTrackCount > 0
+            ? `监控目录同步完成，新增 ${res.addedTrackCount} 首曲目`
+            : '监控目录同步完成，曲库已是最新状态',
+      });
+    } catch (error) {
+      set({
+        importing: false,
+        statusBanner: `同步失败：${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
   },
 
   quitApp: async () => {

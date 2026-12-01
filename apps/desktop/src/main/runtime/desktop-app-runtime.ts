@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import {
   aggregateAlbums,
   aggregateArtists,
@@ -15,7 +15,11 @@ import {
   ShortcutManager,
   type TimerHandle,
 } from '@yg-music/core';
-import { loadNativeBinding } from '@yg-music/native';
+import {
+  loadNativeBinding,
+  type NativeFolderWatcherHandle,
+  type NativeMediaWatchEvent,
+} from '@yg-music/native';
 import {
   type AudioOutputDevice,
   DEFAULT_CYAN_THEME,
@@ -29,6 +33,7 @@ import {
   type TrackRecord,
   UNKNOWN_ALBUM_NAME,
   UNKNOWN_ARTIST_NAME,
+  type WatchFolderRecord,
 } from '@yg-music/shared';
 import type {
   AddTracksToPlaylistResultDto,
@@ -39,6 +44,7 @@ import type {
   DesktopAppSnapshot,
   ImportMediaResultDto,
   LibrarySection,
+  MediaSessionAction,
   PlaybackEngineInfo,
   PlaylistDuplicateConfirmDto,
   PlaylistMutationResponseDto,
@@ -49,6 +55,7 @@ import type {
   ThemeMutationResultDto,
   TrackDetailDto,
   VideoFramePacket,
+  WatchFolderMutationResultDto,
   WebMediaCommand,
   WebMediaRendererEvent,
 } from '../../shared/ipc-contract.ts';
@@ -58,6 +65,7 @@ import { NativeMetadataAndProbeAdapter } from '../adapters/native-metadata-adapt
 import { SqliteLibraryAdapter } from '../adapters/sqlite-library-adapter.ts';
 import { ThemeStorageAdapter } from '../adapters/theme-storage-adapter.ts';
 import { WebMediaFallbackAdapter } from '../adapters/web-media-fallback-adapter.ts';
+import { isPathInsideFolder, normalizeWatchFolderPath } from '../utils/window-lifecycle-rules.ts';
 
 class NodeClock implements ClockPort {
   private nextId = 1;
@@ -96,6 +104,8 @@ export interface DesktopAppRuntimeOptions {
   readonly revealInFolder?: (filePath: string) => void;
   readonly forceFallbackEngine?: boolean;
   readonly audioNullForTest?: boolean;
+  readonly disableFolderWatcher?: boolean;
+  readonly watchDebounceMs?: number;
 }
 
 function detectSampleMediaDir(): string | null {
@@ -166,6 +176,8 @@ export class DesktopAppRuntime {
   private readonly onVideoFrame: (frame: VideoFramePacket) => void;
   private readonly revealInFolderFn: ((filePath: string) => void) | undefined;
   private readonly sampleMediaDir: string | null;
+  private readonly disableFolderWatcher: boolean;
+  private readonly watchDebounceMs: number;
 
   private activeSection: LibrarySection = 'playlists';
   private activePlaylistId: string = SYSTEM_ALL_PLAYLIST_ID;
@@ -173,10 +185,16 @@ export class DesktopAppRuntime {
   private pendingDuplicateMessage: string | null = null;
   private audioDevices: readonly AudioOutputDevice[] = [];
   private selectedAudioDeviceId = 'auto';
+  private systemFonts: readonly string[] = [];
   private liveTracks: LiveMediaTracksState = EMPTY_LIVE_TRACKS;
   private isFullscreen = false;
   private lastVideoSeq = 0;
   private videoPumpTimer: ReturnType<typeof setInterval> | null = null;
+  private folderWatcher: NativeFolderWatcherHandle | null = null;
+  private readonly pendingWatchUpsertPaths = new Set<string>();
+  private readonly pendingWatchRemovedPaths = new Set<string>();
+  private watchFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchFlushInProgress = false;
   private broadcastPending = false;
   private unsubscribePlaybackStore: (() => void) | null = null;
   private unsubscribePlaybackPort: (() => void) | null = null;
@@ -189,6 +207,8 @@ export class DesktopAppRuntime {
     this.onVideoFrame = options.onVideoFrame;
     this.revealInFolderFn = options.revealInFolder;
     this.sampleMediaDir = detectSampleMediaDir();
+    this.disableFolderWatcher = options.disableFolderWatcher === true;
+    this.watchDebounceMs = Math.max(40, options.watchDebounceMs ?? 400);
 
     const dataRoot = options.userDataDir;
     this.artworkCacheDir = join(dataRoot, 'artwork-cache');
@@ -253,6 +273,7 @@ export class DesktopAppRuntime {
         : config.playback.audioOutputDeviceId;
 
     this.audioDevices = await this.playbackPort.listAudioDevices().catch(() => []);
+    this.systemFonts = await this.desktopHost.listSystemFonts().catch(() => []);
     await this.playbackPort.setAudioDevice(this.selectedAudioDeviceId).catch(() => {});
     await this.playbackPort.setGapless(config.playback.gaplessPlayback).catch(() => {});
     await this.playbackPort.setReplayGain(config.playback.replayGainMode).catch(() => {});
@@ -291,6 +312,8 @@ export class DesktopAppRuntime {
       this.scheduleBroadcast();
     });
 
+    await this.initializeFolderWatcher();
+
     await this.playbackController.restoreFromCheckpoint(async (source) =>
       this.resolveSourceTracks(source),
     );
@@ -298,10 +321,11 @@ export class DesktopAppRuntime {
   }
 
   public async getSnapshot(): Promise<DesktopAppSnapshot> {
-    const [playlists, playlistTrackCounts, allTracks] = await Promise.all([
+    const [playlists, playlistTrackCounts, allTracks, watchFolders] = await Promise.all([
       this.library.listPlaylists(),
       this.library.countTracksPerPlaylist(),
       this.library.listPlaylistTracks(SYSTEM_ALL_PLAYLIST_ID),
+      this.library.listWatchFolders(),
     ]);
 
     const activeExists = playlists.some((pl) => pl.id === this.activePlaylistId);
@@ -416,6 +440,8 @@ export class DesktopAppRuntime {
       shortcutState: this.shortcutManager.getState(),
       audioDevices: this.audioDevices,
       selectedAudioDeviceId: this.selectedAudioDeviceId,
+      watchFolders,
+      systemFonts: this.systemFonts,
       isFullscreen: this.isFullscreen,
       sampleMediaDir: this.sampleMediaDir,
     };
@@ -948,17 +974,63 @@ export class DesktopAppRuntime {
   public async commitSeekPreview(): Promise<void> {
     await this.playbackController.commitSeekPreview();
     this.pushSingleVideoFrameIfReady();
+    await this.syncCurrentMediaSessionToHost();
   }
 
   public async seekTo(positionMs: number): Promise<void> {
     this.playbackController.startSeekPreview(positionMs);
     await this.playbackController.commitSeekPreview();
     this.pushSingleVideoFrameIfReady();
+    await this.syncCurrentMediaSessionToHost();
   }
 
   public async seekByDelta(deltaMs: number): Promise<void> {
     await this.playbackController.seekByDelta(deltaMs);
     this.pushSingleVideoFrameIfReady();
+    await this.syncCurrentMediaSessionToHost();
+  }
+
+  public async handleMediaSessionAction(action: MediaSessionAction): Promise<void> {
+    switch (action.type) {
+      case 'play': {
+        const state = this.playbackController.getState();
+        if (state.currentTrack === null) {
+          await this.togglePlayPause();
+        } else if (state.status !== 'playing') {
+          await this.playbackController.play();
+          this.scheduleBroadcast();
+        }
+        break;
+      }
+      case 'pause': {
+        const state = this.playbackController.getState();
+        if (state.currentTrack !== null && state.status === 'playing') {
+          await this.playbackController.pause();
+          this.scheduleBroadcast();
+        }
+        break;
+      }
+      case 'toggle-play-pause':
+        await this.togglePlayPause();
+        break;
+      case 'stop':
+        await this.stopPlayback();
+        break;
+      case 'previous':
+        await this.playPrevious();
+        break;
+      case 'next':
+        await this.playNext();
+        break;
+      case 'seek-to':
+        await this.seekTo(action.positionMs);
+        break;
+      case 'seek-by-delta':
+        await this.seekByDelta(action.deltaMs);
+        break;
+      default:
+        break;
+    }
   }
 
   public async setVolume(volume: number): Promise<void> {
@@ -1086,11 +1158,170 @@ export class DesktopAppRuntime {
       if (patch.playback.showTaskbarProgress === false) {
         await this.desktopHost.setTaskbarProgress(null).catch(() => {});
       }
+      if (patch.playback.enableSystemMediaControls === false) {
+        await this.desktopHost
+          .syncSystemMediaControls({
+            title: '',
+            artist: '',
+            album: '',
+            artworkPath: null,
+            durationMs: 0,
+            positionMs: 0,
+            status: 'stopped',
+          })
+          .catch(() => {});
+      } else if (patch.playback.enableSystemMediaControls === true) {
+        await this.syncCurrentMediaSessionToHost();
+      }
     }
 
     const snapshot = await this.getSnapshot();
     this.onSnapshotChanged(snapshot);
     return snapshot;
+  }
+
+  // ==================== 系统字体枚举与后台曲库监控目录（Watch Folders） ====================
+
+  public async listSystemFonts(): Promise<readonly string[]> {
+    if (this.systemFonts.length === 0) {
+      this.systemFonts = await this.desktopHost.listSystemFonts().catch(() => []);
+    }
+    return this.systemFonts;
+  }
+
+  public async addWatchFolder(rawFolderPath: string): Promise<WatchFolderMutationResultDto> {
+    const trimmed = rawFolderPath.trim();
+    if (trimmed.length === 0 || !existsSync(trimmed)) {
+      return {
+        ok: false,
+        canceled: false,
+        addedTrackCount: 0,
+        error: '所选目录不存在或无法访问',
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    try {
+      if (!statSync(trimmed).isDirectory()) {
+        return {
+          ok: false,
+          canceled: false,
+          addedTrackCount: 0,
+          error: '请选择文件夹路径而非单个文件',
+          snapshot: await this.getSnapshot(),
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        canceled: false,
+        addedTrackCount: 0,
+        error: '无法读取目录权限或状态',
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    const normalized = normalizeWatchFolderPath(resolve(trimmed));
+    const existingList = await this.library.listWatchFolders();
+    const matched = existingList.find((item) =>
+      process.platform === 'win32'
+        ? normalizeWatchFolderPath(item.folderPath).toLowerCase() === normalized.toLowerCase()
+        : normalizeWatchFolderPath(item.folderPath) === normalized,
+    );
+
+    const record: WatchFolderRecord =
+      matched !== undefined
+        ? {
+            ...matched,
+            folderPath: normalized,
+            enabled: true,
+          }
+        : {
+            id: randomUUID(),
+            folderPath: normalized,
+            enabled: true,
+            lastScanAt: null,
+          };
+
+    await this.library.upsertWatchFolder(record);
+    this.attachWatchPath(record.folderPath);
+
+    const scanOutcome = await this.scanSingleWatchFolder(record);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return {
+      ok: true,
+      canceled: false,
+      addedTrackCount: scanOutcome.addedTrackCount,
+      error: null,
+      snapshot,
+    };
+  }
+
+  public async toggleWatchFolder(folderId: string, enabled: boolean): Promise<DesktopAppSnapshot> {
+    const folders = await this.library.listWatchFolders();
+    const target = folders.find((f) => f.id === folderId);
+    if (target === undefined) {
+      return this.getSnapshot();
+    }
+
+    const updated: WatchFolderRecord = {
+      ...target,
+      enabled,
+    };
+    await this.library.upsertWatchFolder(updated);
+
+    if (enabled) {
+      this.attachWatchPath(updated.folderPath);
+      if (existsSync(updated.folderPath)) {
+        await this.scanSingleWatchFolder(updated);
+      }
+    } else {
+      this.detachWatchPath(updated.folderPath);
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async removeWatchFolder(folderId: string): Promise<DesktopAppSnapshot> {
+    const folders = await this.library.listWatchFolders();
+    const target = folders.find((f) => f.id === folderId);
+    if (target !== undefined) {
+      this.detachWatchPath(target.folderPath);
+      await this.library.removeWatchFolder(folderId);
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async rescanWatchFolders(folderId?: string): Promise<WatchFolderMutationResultDto> {
+    const folders = await this.library.listWatchFolders();
+    const targets =
+      folderId !== undefined
+        ? folders.filter((f) => f.id === folderId)
+        : folders.filter((f) => f.enabled);
+
+    let totalAdded = 0;
+    for (const folder of targets) {
+      if (!existsSync(folder.folderPath)) {
+        continue;
+      }
+      const res = await this.scanSingleWatchFolder(folder);
+      totalAdded += res.addedTrackCount;
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return {
+      ok: true,
+      canceled: false,
+      addedTrackCount: totalAdded,
+      error: null,
+      snapshot,
+    };
   }
 
   public async selectTheme(themeId: string): Promise<DesktopAppSnapshot> {
@@ -1271,12 +1502,290 @@ export class DesktopAppRuntime {
     }
     this.disposed = true;
     this.stopVideoPump();
+    if (this.watchFlushTimer !== null) {
+      clearTimeout(this.watchFlushTimer);
+      this.watchFlushTimer = null;
+    }
+    this.pendingWatchUpsertPaths.clear();
+    this.pendingWatchRemovedPaths.clear();
+    try {
+      this.folderWatcher?.stop();
+    } catch {
+      // 忽略关闭阶段 watcher 释放异常
+    }
+    this.folderWatcher = null;
     this.unsubscribePlaybackStore?.();
     this.unsubscribePlaybackPort?.();
     this.unsubscribeShortcutStore?.();
     this.playbackController.dispose();
     this.libmpvAdapter?.destroy();
     this.library.close();
+  }
+
+  private async initializeFolderWatcher(): Promise<void> {
+    if (this.disableFolderWatcher) {
+      return;
+    }
+    const nativeBinding = loadNativeBinding();
+    if (nativeBinding === null) {
+      return;
+    }
+    try {
+      this.folderWatcher = new nativeBinding.NativeFolderWatcher((err, event) => {
+        if (err !== null || this.disposed) {
+          return;
+        }
+        this.enqueueWatchEvent(event);
+      });
+    } catch {
+      this.folderWatcher = null;
+      return;
+    }
+
+    const folders = await this.library.listWatchFolders();
+    for (const folder of folders) {
+      if (folder.enabled && existsSync(folder.folderPath)) {
+        this.attachWatchPath(folder.folderPath);
+      }
+    }
+  }
+
+  private attachWatchPath(folderPath: string): void {
+    if (this.folderWatcher === null || !existsSync(folderPath)) {
+      return;
+    }
+    try {
+      this.folderWatcher.watchFolder(folderPath);
+    } catch {
+      // 无权限或网络盘断开时静默跳过，不阻断主流程
+    }
+  }
+
+  private detachWatchPath(folderPath: string): void {
+    if (this.folderWatcher === null) {
+      return;
+    }
+    try {
+      this.folderWatcher.unwatchFolder(folderPath);
+    } catch {
+      // 忽略取消监听未注册目录的报错
+    }
+  }
+
+  private enqueueWatchEvent(event: NativeMediaWatchEvent): void {
+    if (this.disposed || event.paths.length === 0) {
+      return;
+    }
+    for (const rawPath of event.paths) {
+      const normalized = normalizeWatchFolderPath(rawPath);
+      if (event.kind === 'removed') {
+        this.pendingWatchRemovedPaths.add(normalized);
+        this.pendingWatchUpsertPaths.delete(normalized);
+      } else {
+        this.pendingWatchUpsertPaths.add(normalized);
+        if (event.kind === 'renamed') {
+          this.pendingWatchRemovedPaths.add(normalized);
+        }
+      }
+    }
+
+    if (this.watchFlushTimer !== null) {
+      clearTimeout(this.watchFlushTimer);
+    }
+    this.watchFlushTimer = setTimeout(() => {
+      this.watchFlushTimer = null;
+      void this.flushPendingWatchEvents();
+    }, this.watchDebounceMs);
+  }
+
+  private async flushPendingWatchEvents(): Promise<void> {
+    if (this.disposed || this.watchFlushInProgress) {
+      return;
+    }
+    this.watchFlushInProgress = true;
+    try {
+      const upsertBatch = [...this.pendingWatchUpsertPaths];
+      const removedBatch = [...this.pendingWatchRemovedPaths];
+      this.pendingWatchUpsertPaths.clear();
+      this.pendingWatchRemovedPaths.clear();
+
+      const existingMediaPaths: string[] = [];
+      const existingLyricsPaths: string[] = [];
+      const missingPaths = new Set<string>();
+
+      for (const candidate of upsertBatch) {
+        if (!existsSync(candidate)) {
+          missingPaths.add(candidate);
+          continue;
+        }
+        const ext = extname(candidate).toLowerCase();
+        if (ext === '.lrc' || ext === '.ttml') {
+          existingLyricsPaths.push(candidate);
+        } else {
+          existingMediaPaths.push(candidate);
+        }
+      }
+      for (const candidate of removedBatch) {
+        if (!existsSync(candidate)) {
+          missingPaths.add(candidate);
+        }
+      }
+
+      let changed = false;
+
+      if (existingMediaPaths.length > 0) {
+        const scanned = await this.metadata.scanPaths(existingMediaPaths);
+        if (scanned.length > 0) {
+          const insertPosition = this.configManager.getConfig().list.insertPosition;
+          await this.playlistService.importTracks(scanned, {
+            targetPlaylistId: SYSTEM_ALL_PLAYLIST_ID,
+            insertPosition,
+          });
+          changed = true;
+        }
+      }
+
+      if (missingPaths.size > 0) {
+        const marked = await this.markPathsAsMissing([...missingPaths]);
+        if (marked > 0) {
+          changed = true;
+        }
+      }
+
+      if (existingLyricsPaths.length > 0) {
+        const currentTrack = this.playbackController.getState().currentTrack;
+        if (currentTrack !== null && existsSync(currentTrack.filePath)) {
+          const refreshedLyrics = await this.metadata
+            .readLyrics(currentTrack.filePath)
+            .catch(() => null);
+          if (refreshedLyrics !== null) {
+            await this.playbackController.syncUpdatedTrack(currentTrack, refreshedLyrics);
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        const touchedPaths = [...existingMediaPaths, ...missingPaths];
+        const folders = await this.library.listWatchFolders();
+        const now = this.clock.now();
+        for (const folder of folders) {
+          if (
+            folder.enabled &&
+            touchedPaths.some((p) => isPathInsideFolder(p, folder.folderPath))
+          ) {
+            await this.library.upsertWatchFolder({ ...folder, lastScanAt: now });
+          }
+        }
+        this.navigationMachine.clearAlbumCoverCache();
+        await this.refreshCurrentNavigationTracks();
+        this.scheduleBroadcast();
+      }
+    } catch {
+      // 后台增量扫描遇到文件写入锁或瞬态权限错误时不崩溃主进程
+    } finally {
+      this.watchFlushInProgress = false;
+      if (
+        !this.disposed &&
+        (this.pendingWatchUpsertPaths.size > 0 || this.pendingWatchRemovedPaths.size > 0) &&
+        this.watchFlushTimer === null
+      ) {
+        this.watchFlushTimer = setTimeout(() => {
+          this.watchFlushTimer = null;
+          void this.flushPendingWatchEvents();
+        }, this.watchDebounceMs);
+      }
+    }
+  }
+
+  private async scanSingleWatchFolder(
+    folder: WatchFolderRecord,
+  ): Promise<{ readonly addedTrackCount: number }> {
+    const scanned = await this.metadata.scanPaths([folder.folderPath]);
+    const insertPosition = this.configManager.getConfig().list.insertPosition;
+    const imported = await this.playlistService.importTracks(scanned, {
+      targetPlaylistId: SYSTEM_ALL_PLAYLIST_ID,
+      insertPosition,
+    });
+
+    // 同步检测该监控目录下原有曲目是否已被外部移动/删除，标记 isMissing 状态
+    const allTracks = await this.library.listPlaylistTracks(SYSTEM_ALL_PLAYLIST_ID);
+    const updatedMissing: TrackRecord[] = [];
+    for (const track of allTracks) {
+      if (!isPathInsideFolder(track.filePath, folder.folderPath)) {
+        continue;
+      }
+      const stillExists = existsSync(track.filePath);
+      if (track.isMissing === stillExists) {
+        updatedMissing.push({
+          ...track,
+          isMissing: !stillExists,
+        });
+      }
+    }
+    if (updatedMissing.length > 0) {
+      await this.library.upsertTracks(updatedMissing);
+    }
+
+    await this.library.upsertWatchFolder({
+      ...folder,
+      lastScanAt: this.clock.now(),
+    });
+    this.navigationMachine.clearAlbumCoverCache();
+    await this.refreshCurrentNavigationTracks();
+
+    return { addedTrackCount: imported.addedToAllCount };
+  }
+
+  private async markPathsAsMissing(missingPaths: readonly string[]): Promise<number> {
+    const allTracks = await this.library.listPlaylistTracks(SYSTEM_ALL_PLAYLIST_ID);
+    const caseInsensitive = process.platform === 'win32';
+    const missingNorms = new Set(
+      missingPaths.map((p) =>
+        caseInsensitive ? normalizeWatchFolderPath(p).toLowerCase() : normalizeWatchFolderPath(p),
+      ),
+    );
+
+    const toUpdate: TrackRecord[] = [];
+    for (const track of allTracks) {
+      const trackNorm = caseInsensitive
+        ? normalizeWatchFolderPath(track.filePath).toLowerCase()
+        : normalizeWatchFolderPath(track.filePath);
+      if (!track.isMissing && missingNorms.has(trackNorm)) {
+        toUpdate.push({
+          ...track,
+          isMissing: true,
+        });
+      }
+    }
+    if (toUpdate.length > 0) {
+      await this.library.upsertTracks(toUpdate);
+    }
+    return toUpdate.length;
+  }
+
+  private async syncCurrentMediaSessionToHost(): Promise<void> {
+    if (!this.configManager.getConfig().playback.enableSystemMediaControls) {
+      return;
+    }
+    const state = this.playbackController.getState();
+    const track = state.currentTrack;
+    if (track === null) {
+      return;
+    }
+    const status =
+      state.status === 'playing' ? 'playing' : state.status === 'paused' ? 'paused' : 'stopped';
+    await this.desktopHost
+      .syncSystemMediaControls({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artworkPath: track.artworkHash,
+        durationMs: state.durationMs,
+        positionMs: state.positionMs,
+        status,
+      })
+      .catch(() => {});
   }
 
   private async refreshCurrentNavigationTracks(): Promise<void> {

@@ -23,6 +23,7 @@ import type {
   ThemeConfig,
   TrackEditableMetadata,
   TrackRecord,
+  WatchFolderRecord,
 } from '@yg-music/shared';
 
 export type LibrarySection = 'playlists' | 'albums' | 'artists';
@@ -100,13 +101,22 @@ export const IPC_CHANNELS = {
   WINDOW_CLOSE: 'yg:window-close',
   APP_QUIT: 'yg:app-quit',
 
-  // Renderer -> Main (send, WebMedia fallback)
+  LIST_SYSTEM_FONTS: 'yg:list-system-fonts',
+  ADD_WATCH_FOLDER_DIALOG: 'yg:add-watch-folder-dialog',
+  ADD_WATCH_FOLDER: 'yg:add-watch-folder',
+  TOGGLE_WATCH_FOLDER: 'yg:toggle-watch-folder',
+  REMOVE_WATCH_FOLDER: 'yg:remove-watch-folder',
+  RESCAN_WATCH_FOLDERS: 'yg:rescan-watch-folders',
+
+  // Renderer -> Main (send)
   WEB_MEDIA_EVENT: 'yg:web-media-event',
+  MEDIA_SESSION_ACTION: 'yg:media-session-action',
 
   // Main -> Renderer (send)
   STATE_UPDATED: 'yg:state-updated',
   VIDEO_FRAME: 'yg:video-frame',
   WEB_MEDIA_COMMAND: 'yg:web-media-command',
+  MEDIA_SESSION_UPDATE: 'yg:media-session-update',
 } as const;
 
 export interface PlaybackEngineInfo {
@@ -189,9 +199,40 @@ export interface DesktopAppSnapshot {
   readonly shortcutState: ShortcutManagerState;
   readonly audioDevices: readonly AudioOutputDevice[];
   readonly selectedAudioDeviceId: string;
+  readonly watchFolders: readonly WatchFolderRecord[];
+  readonly systemFonts: readonly string[];
   readonly isFullscreen: boolean;
   readonly sampleMediaDir: string | null;
 }
+
+export interface WatchFolderMutationResultDto {
+  readonly ok: boolean;
+  readonly canceled: boolean;
+  readonly addedTrackCount: number;
+  readonly error: string | null;
+  readonly snapshot: DesktopAppSnapshot;
+}
+
+export interface MediaSessionUpdateDto {
+  readonly enabled: boolean;
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string;
+  readonly artworkUrl: string | null;
+  readonly durationMs: number;
+  readonly positionMs: number;
+  readonly status: 'playing' | 'paused' | 'stopped';
+}
+
+export type MediaSessionAction =
+  | { readonly type: 'play' }
+  | { readonly type: 'pause' }
+  | { readonly type: 'toggle-play-pause' }
+  | { readonly type: 'stop' }
+  | { readonly type: 'previous' }
+  | { readonly type: 'next' }
+  | { readonly type: 'seek-to'; readonly positionMs: number }
+  | { readonly type: 'seek-by-delta'; readonly deltaMs: number };
 
 export interface ThemeMutationResultDto {
   readonly ok: boolean;
@@ -393,8 +434,18 @@ export interface YgMusicBridgeApi {
   toggleFullscreen(): Promise<DesktopAppSnapshot>;
   closeWindow(): Promise<void>;
   quitApp(): Promise<void>;
+
+  listSystemFonts(): Promise<readonly string[]>;
+  addWatchFolderDialog(): Promise<WatchFolderMutationResultDto>;
+  addWatchFolder(folderPath: string): Promise<WatchFolderMutationResultDto>;
+  toggleWatchFolder(folderId: string, enabled: boolean): Promise<DesktopAppSnapshot>;
+  removeWatchFolder(folderId: string): Promise<DesktopAppSnapshot>;
+  rescanWatchFolders(folderId?: string): Promise<WatchFolderMutationResultDto>;
+
   onStateUpdated(listener: (snapshot: DesktopAppSnapshot) => void): () => void;
   onVideoFrame(listener: (frame: VideoFramePacket) => void): () => void;
   onWebMediaCommand(listener: (command: WebMediaCommand) => void): () => void;
   sendWebMediaEvent(event: WebMediaRendererEvent): void;
+  onMediaSessionUpdate(listener: (update: MediaSessionUpdateDto) => void): () => void;
+  sendMediaSessionAction(action: MediaSessionAction): void;
 }

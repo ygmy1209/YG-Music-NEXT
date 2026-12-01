@@ -16,17 +16,32 @@ import {
   type AppSettingsPatch,
   IPC_CHANNELS,
   type LibrarySection,
+  type MediaSessionAction,
   type WebMediaRendererEvent,
 } from '../shared/ipc-contract.ts';
 import { ElectronDesktopHostAdapter } from './adapters/electron-desktop-host-adapter.ts';
 import { DesktopAppRuntime } from './runtime/desktop-app-runtime.ts';
+import { createAppWindowIcon } from './utils/app-icons.ts';
+import {
+  resolveInitialWindowBounds,
+  shouldHideToTrayOnClose,
+} from './utils/window-lifecycle-rules.ts';
 
 const MAIN_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const IS_SMOKE_TEST = process.env.YG_SMOKE_TEST === '1';
+
+if (process.platform === 'win32') {
+  // 显式注册 Windows AppUserModelId，保证 SMTC 媒体卡片与任务栏缩略图按钮稳定生效
+  app.setAppUserModelId('com.ygmusic.next');
+}
 
 // Linux 下自动检测 Wayland / X11
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 }
+
+// 允许 MediaSession 静音保活锚点在 libmpv 独立播音或启动恢复时无需手势即激活 SMTC/NowPlaying/MPRIS2
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // 强制本地回环地址绕过系统代理，避免 dev 模式 http://127.0.0.1:5173 触发 ERR_CONNECTION_REFUSED
 app.commandLine.appendSwitch('proxy-bypass-list', '<local>;localhost;127.0.0.1;[::1]');
@@ -55,6 +70,8 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow: BrowserWindow | null = null;
 let runtime: DesktopAppRuntime | null = null;
+let hostAdapter: ElectronDesktopHostAdapter | null = null;
+let isQuitting = false;
 
 const MEDIA_MIME_MAP: Readonly<Record<string, string>> = {
   '.mp3': 'audio/mpeg',
@@ -453,17 +470,66 @@ function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.WINDOW_CLOSE, async () => {
     mainWindow?.close();
   });
-  ipcMain.handle(IPC_CHANNELS.APP_QUIT, async () => activeRuntime.quitApp());
+  ipcMain.handle(IPC_CHANNELS.APP_QUIT, async () => {
+    isQuitting = true;
+    await activeRuntime.quitApp();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.LIST_SYSTEM_FONTS, async () => activeRuntime.listSystemFonts());
+  ipcMain.handle(IPC_CHANNELS.ADD_WATCH_FOLDER_DIALOG, async () => {
+    if (mainWindow === null) {
+      return {
+        ok: false,
+        canceled: true,
+        addedTrackCount: 0,
+        error: null,
+        snapshot: await activeRuntime.getSnapshot(),
+      };
+    }
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '添加后台监控音乐/视频目录',
+      properties: ['openDirectory'],
+    });
+    const folderPath = picked.filePaths[0];
+    if (picked.canceled || folderPath === undefined) {
+      return {
+        ok: false,
+        canceled: true,
+        addedTrackCount: 0,
+        error: null,
+        snapshot: await activeRuntime.getSnapshot(),
+      };
+    }
+    return activeRuntime.addWatchFolder(folderPath);
+  });
+  ipcMain.handle(IPC_CHANNELS.ADD_WATCH_FOLDER, async (_evt, folderPath: string) =>
+    activeRuntime.addWatchFolder(folderPath),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.TOGGLE_WATCH_FOLDER,
+    async (_evt, folderId: string, enabled: boolean) =>
+      activeRuntime.toggleWatchFolder(folderId, enabled),
+  );
+  ipcMain.handle(IPC_CHANNELS.REMOVE_WATCH_FOLDER, async (_evt, folderId: string) =>
+    activeRuntime.removeWatchFolder(folderId),
+  );
+  ipcMain.handle(IPC_CHANNELS.RESCAN_WATCH_FOLDERS, async (_evt, folderId?: string) =>
+    activeRuntime.rescanWatchFolders(folderId),
+  );
 
   ipcMain.on(IPC_CHANNELS.WEB_MEDIA_EVENT, (_evt, event: WebMediaRendererEvent) => {
     activeRuntime.handleWebMediaEvent(event);
+  });
+
+  ipcMain.on(IPC_CHANNELS.MEDIA_SESSION_ACTION, (_evt, action: MediaSessionAction) => {
+    void activeRuntime.handleMediaSessionAction(action);
   });
 }
 
 function configureContentSecurityPolicy(isDevServer: boolean): void {
   const cspPolicy = isDevServer
-    ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media:; connect-src 'self';";
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media: blob:; connect-src 'self';";
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({
@@ -492,18 +558,24 @@ async function loadDevUrlWithRetry(win: BrowserWindow, url: string): Promise<voi
   throw lastError;
 }
 
-async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<BrowserWindow> {
-  const isSmokeTest = process.env.YG_SMOKE_TEST === '1';
+async function createMainWindow(
+  activeRuntime: DesktopAppRuntime,
+  desktopHost: ElectronDesktopHostAdapter,
+): Promise<BrowserWindow> {
+  const preset = activeRuntime.configManager.getConfig().general.windowSizePreset;
+  const initialBounds = resolveInitialWindowBounds(preset);
 
   const win = new BrowserWindow({
-    width: 1180,
-    height: 760,
+    width: initialBounds.width,
+    height: initialBounds.height,
     minWidth: 850,
     minHeight: 570,
+    center: true,
+    icon: createAppWindowIcon(),
     title: '摇光音乐 · YG-Music-NEXT',
     backgroundColor: '#131c22',
     frame: false,
-    show: !isSmokeTest,
+    show: !IS_SMOKE_TEST,
     webPreferences: {
       preload: join(MAIN_MODULE_DIR, '../preload/index.cjs'),
       sandbox: true,
@@ -513,8 +585,31 @@ async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<Brows
     },
   });
 
+  win.on('close', (event) => {
+    const minimizeToTrayOnClose =
+      activeRuntime.configManager.getConfig().general.minimizeToTrayOnClose;
+    if (
+      shouldHideToTrayOnClose({
+        isQuitting,
+        minimizeToTrayOnClose,
+        hasTray: desktopHost.hasTray(),
+      })
+    ) {
+      event.preventDefault();
+      void desktopHost.hideToTray();
+    }
+  });
+
   win.on('blur', () => {
     void activeRuntime.handleWindowBlur();
+  });
+
+  win.on('show', () => {
+    desktopHost.syncWindowAttached();
+  });
+
+  win.on('hide', () => {
+    desktopHost.syncWindowAttached();
   });
 
   win.on('enter-full-screen', () => {
@@ -540,6 +635,17 @@ async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<Brows
 }
 
 async function bootstrap(): Promise<void> {
+  if (!IS_SMOKE_TEST) {
+    const acquiredLock = app.requestSingleInstanceLock();
+    if (!acquiredLock) {
+      app.quit();
+      return;
+    }
+    app.on('second-instance', () => {
+      hostAdapter?.showAndFocusWindow();
+    });
+  }
+
   const customUserData = process.env.YG_USER_DATA_DIR;
   if (customUserData !== undefined && customUserData.trim().length > 0) {
     app.setPath('userData', customUserData.trim());
@@ -547,7 +653,23 @@ async function bootstrap(): Promise<void> {
 
   await app.whenReady();
 
-  const desktopHost = new ElectronDesktopHostAdapter(() => mainWindow);
+  const desktopHost = new ElectronDesktopHostAdapter({
+    getWindow: () => mainWindow,
+    isSmokeTest: IS_SMOKE_TEST,
+    onBeforeQuitRequested: () => {
+      isQuitting = true;
+    },
+    onMediaAction: (action) => {
+      void runtime?.handleMediaSessionAction(action);
+    },
+    onMediaSessionUpdate: (update) => {
+      if (mainWindow !== null && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.MEDIA_SESSION_UPDATE, update);
+      }
+    },
+  });
+  hostAdapter = desktopHost;
+
   const activeRuntime = new DesktopAppRuntime({
     userDataDir: app.getPath('userData'),
     desktopHost,
@@ -555,7 +677,7 @@ async function bootstrap(): Promise<void> {
       shell.showItemInFolder(filePath);
     },
     forceFallbackEngine: process.env.YG_FORCE_WEBMEDIA_FALLBACK === '1',
-    audioNullForTest: process.env.YG_SMOKE_TEST === '1',
+    audioNullForTest: IS_SMOKE_TEST,
     onSnapshotChanged: (snapshot) => {
       if (mainWindow !== null && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC_CHANNELS.STATE_UPDATED, snapshot);
@@ -581,7 +703,9 @@ async function bootstrap(): Promise<void> {
   registerProtocols(activeRuntime);
   registerIpcHandlers(activeRuntime, desktopHost);
 
-  mainWindow = await createMainWindow(activeRuntime);
+  desktopHost.initializeTray();
+  mainWindow = await createMainWindow(activeRuntime, desktopHost);
+  desktopHost.syncWindowAttached();
 
   if (process.env.YG_SMOKE_TEST === '1') {
     const runImportAndPlay = process.env.YG_SMOKE_IMPORT_PLAY === '1';
@@ -606,7 +730,20 @@ async function bootstrap(): Promise<void> {
           let themeSwitchOk = false;
           let bitstreamToggleOk = false;
           let shortcutConflictOk = false;
+          let watchFolderLifecycleOk = false;
+          const systemFontsCount = Array.isArray(state.systemFonts) ? state.systemFonts.length : 0;
+          const mediaSessionApiReady = typeof navigator.mediaSession === 'object';
           if (${runImportAndPlay ? 'true' : 'false'} && state.sampleMediaDir) {
+            // 验证 Milestone 6 后台监控目录（Rust notify + SQLite watch_folders）增删启停闭环
+            const wfAdded = await window.ygMusic.addWatchFolder(state.sampleMediaDir);
+            const wfItem = wfAdded.snapshot.watchFolders[0];
+            if (wfAdded.ok && wfItem) {
+              const wfPaused = await window.ygMusic.toggleWatchFolder(wfItem.id, false);
+              const wfRemoved = await window.ygMusic.removeWatchFolder(wfItem.id);
+              watchFolderLifecycleOk =
+                wfPaused.watchFolders[0]?.enabled === false && wfRemoved.watchFolders.length === 0;
+            }
+
             // 验证 Milestone 5B 纯 JSON 主题切换 + 实验性源码直通开关 + ShortcutManager 录制冲突拦截
             const switchedTheme = await window.ygMusic.selectTheme('porcelain-mist');
             const restoredTheme = await window.ygMusic.selectTheme('cyan-mist');
@@ -690,6 +827,9 @@ async function bootstrap(): Promise<void> {
             themeSwitchOk,
             bitstreamToggleOk,
             shortcutConflictOk,
+            watchFolderLifecycleOk,
+            systemFontsCount,
+            mediaSessionApiReady,
             playedAtmosM4a,
             playedFlac,
             playedAtmosMp4,
@@ -709,15 +849,24 @@ async function bootstrap(): Promise<void> {
   }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && runtime !== null) {
-      void createMainWindow(runtime).then((win) => {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) {
+      hostAdapter?.showAndFocusWindow();
+      return;
+    }
+    if (BrowserWindow.getAllWindows().length === 0 && runtime !== null && hostAdapter !== null) {
+      const currentHost = hostAdapter;
+      void createMainWindow(runtime, currentHost).then((win) => {
         mainWindow = win;
+        currentHost.syncWindowAttached();
       });
     }
   });
 }
 
 app.on('window-all-closed', () => {
+  if (!isQuitting && hostAdapter?.hasTray()) {
+    return;
+  }
   runtime?.dispose();
   if (process.platform !== 'darwin') {
     app.quit();
@@ -725,6 +874,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  hostAdapter?.destroyTray();
   runtime?.dispose();
 });
 

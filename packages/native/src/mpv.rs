@@ -450,6 +450,10 @@ fn collect_candidate_paths(custom_path: Option<&str>) -> Vec<String> {
     {
         search_roots.push(exe_dir.to_path_buf());
         search_roots.push(exe_dir.join("resources"));
+        // 兼容 macOS .app 包结构（Contents/MacOS/../Resources）
+        if let Some(contents_dir) = exe_dir.parent() {
+            search_roots.push(contents_dir.join("Resources"));
+        }
     }
     // 兼容编译期工作区目录（开发与 cargo test 环境）
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

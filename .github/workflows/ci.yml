@@ -1,0 +1,64 @@
+name: CI Check
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Tests, Rust & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/native
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Biome lint & format check
+        run: pnpm run lint
+
+      - name: TypeScript strict typecheck
+        run: pnpm run typecheck
+
+      - name: Build Rust napi-rs addon (debug)
+        run: pnpm --filter @yg-music/native run build:debug
+
+      - name: Vitest headless & integration tests
+        run: pnpm run test
+
+      - name: Strict Rust fmt, clippy & unit tests
+        run: pnpm run check:native -- --strict
+
+      - name: Desktop electron-vite production build
+        run: pnpm run build:desktop

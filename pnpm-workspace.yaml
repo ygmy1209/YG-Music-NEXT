@@ -2,9 +2,10 @@ packages:
   - "packages/*"
   - "apps/*"
 
-onlyBuiltDependencies:
-  - better-sqlite3
-  - electron
+allowBuilds:
+  better-sqlite3: true
+  electron: true
+  electron-winstaller: false
 
 catalog:
   "@biomejs/biome": "^2.6.8"

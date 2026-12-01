@@ -17,6 +17,7 @@ import { VideoStage } from './components/VideoStage.tsx';
 import { trackListMachine } from './store/track-list-machine.ts';
 import { useDesktopStore } from './store/use-desktop-store.ts';
 import { isEditableElement } from './utils/format.ts';
+import { createMediaSessionBridge } from './utils/media-session-bridge.ts';
 
 const ALL_SHORTCUT_ACTIONS: readonly ShortcutAction[] = SHORTCUT_ACTION_META.map(
   (item) => item.action,
@@ -69,6 +70,23 @@ export function App() {
       unsubState();
     };
   }, [bootstrap, setSnapshot]);
+
+  // 三端系统媒体中心联动（Windows SMTC / macOS Now Playing / Linux MPRIS2）
+  useEffect(() => {
+    const bridge = createMediaSessionBridge((action) => {
+      window.ygMusic.sendMediaSessionAction(action);
+    });
+
+    const unsubMediaSession = window.ygMusic.onMediaSessionUpdate((update) => {
+      const backend = useDesktopStore.getState().snapshot?.engine.backend ?? 'libmpv';
+      bridge.applyUpdate(update, { useKeepAliveAnchor: backend === 'libmpv' });
+    });
+
+    return () => {
+      unsubMediaSession();
+      bridge.dispose();
+    };
+  }, []);
 
   // 自动淡出顶部状态横幅
   useEffect(() => {

@@ -2,6 +2,9 @@
   "name": "@yg-music/desktop",
   "version": "0.1.0",
   "private": true,
+  "description": "摇光音乐 (YG-Music-NEXT) — 跨平台开源本地音视频播放器与曲库管理系统",
+  "author": "YG-Music-NEXT Contributors",
+  "homepage": "https://github.com/ygmy1209/YG-Music-NEXT",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "main": "./out/main/index.mjs",
@@ -10,7 +13,11 @@
     "build": "electron-vite build",
     "preview": "node ../../scripts/prepare-electron-native.mjs && electron-vite preview",
     "start": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && electron .",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "package:dir": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && node ../../scripts/stage-package-resources.mjs && electron-builder --config electron-builder.yml --dir --publish never",
+    "package:win": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && node ../../scripts/stage-package-resources.mjs && electron-builder --config electron-builder.yml --win --x64 --publish never",
+    "package:mac": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && node ../../scripts/stage-package-resources.mjs && electron-builder --config electron-builder.yml --mac --publish never",
+    "package:linux": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && node ../../scripts/stage-package-resources.mjs --no-libmpv && electron-builder --config electron-builder.yml --linux --x64 --publish never"
   },
   "dependencies": {
     "@tanstack/react-virtual": "catalog:",
@@ -35,6 +42,7 @@
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "electron": "catalog:",
+    "electron-builder": "^26.18.0",
     "electron-vite": "catalog:",
     "tailwindcss": "catalog:",
     "vite": "catalog:"

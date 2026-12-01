@@ -1,0 +1,116 @@
+appId: com.ygmusic.next
+productName: YG-Music-NEXT
+copyright: Copyright (c) 2026 YG-Music-NEXT Contributors (GPL-3.0-or-later)
+
+directories:
+  output: ../../tmp/dist
+  buildResources: resources/icons
+
+asar: true
+asarUnpack:
+  - "**/*.node"
+
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+
+files:
+  - out/**/*
+  - package.json
+  - "!src/**/*"
+  - "!tests/**/*"
+  - "!resources/**/*"
+  - "!*.config.*"
+  - "!tsconfig*.json"
+  - "!node_modules/@yg-music/**/*"
+  - "!node_modules/lucide-react/**/*"
+  - "!node_modules/motion/**/*"
+  - "!node_modules/framer-motion/**/*"
+  - "!node_modules/react/**/*"
+  - "!node_modules/react-dom/**/*"
+  - "!node_modules/@tanstack/**/*"
+
+extraResources:
+  - from: ../../tmp/package-stage/current/native
+    to: native
+    filter:
+      - "**/*.node"
+  - from: ../../tmp/package-stage/current/libmpv
+    to: libmpv
+    filter:
+      - "**/*"
+  - from: resources/icons
+    to: icons
+    filter:
+      - "*.png"
+      - "*.ico"
+  - from: ../../LICENSE
+    to: LICENSE
+
+win:
+  icon: resources/icons/icon.ico
+  signAndEditExecutable: false
+  artifactName: "${productName}-${version}-win-${arch}-${target}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: YG-Music-NEXT
+  license: ../../LICENSE
+
+portable:
+  artifactName: "${productName}-${version}-win-${arch}-portable.${ext}"
+
+mac:
+  icon: resources/icons/icon.png
+  category: public.app-category.music
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+
+linux:
+  icon: resources/icons/icon.png
+  category: AudioVideo;Audio;Player;
+  maintainer: YG-Music-NEXT Contributors
+  artifactName: "${productName}-${version}-linux-${arch}.${ext}"
+  desktop:
+    entry:
+      Name: YG-Music-NEXT
+      GenericName: Local Audio & Video Player
+      Comment: Cross-platform geek-grade local Hi-Res audio & video player (GPL-3.0)
+      StartupWMClass: yg-music-next
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+deb:
+  depends:
+    - libmpv2 | libmpv1
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1

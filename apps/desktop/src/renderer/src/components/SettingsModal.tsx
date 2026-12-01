@@ -13,6 +13,8 @@ import {
   AlertTriangle,
   Check,
   Download,
+  FolderPlus,
+  FolderSync,
   Keyboard,
   Palette,
   RefreshCw,
@@ -24,6 +26,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { type SettingsTabId, useDesktopStore } from '../store/use-desktop-store.ts';
 import { TRANSITION_REGISTRY } from '../transitions/registry.ts';
 
@@ -59,6 +62,22 @@ function formatEqFrequency(hz: number): string {
 
 function getActionLabel(action: ShortcutAction): string {
   return SHORTCUT_ACTION_META.find((item) => item.action === action)?.label ?? action;
+}
+
+function formatWatchScanTime(ts: number | null): string {
+  if (ts === null || !Number.isFinite(ts) || ts <= 0) {
+    return '尚未扫描';
+  }
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '已同步';
+  }
 }
 
 interface SettingToggleRowProps {
@@ -131,13 +150,38 @@ export function SettingsModal() {
   const cancelShortcutRecording = useDesktopStore((s) => s.cancelShortcutRecording);
   const clearShortcutBinding = useDesktopStore((s) => s.clearShortcutBinding);
   const resetShortcutsToDefaults = useDesktopStore((s) => s.resetShortcutsToDefaults);
+  const importing = useDesktopStore((s) => s.importing);
+  const addWatchFolderDialog = useDesktopStore((s) => s.addWatchFolderDialog);
+  const toggleWatchFolder = useDesktopStore((s) => s.toggleWatchFolder);
+  const removeWatchFolder = useDesktopStore((s) => s.removeWatchFolder);
+  const rescanWatchFolders = useDesktopStore((s) => s.rescanWatchFolders);
+
+  const [fontFilterQuery, setFontFilterQuery] = useState('');
+
+  const systemFonts = snapshot?.systemFonts ?? [];
+  const filteredSystemFonts = useMemo(() => {
+    const q = fontFilterQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      return systemFonts;
+    }
+    return systemFonts.filter((font) => font.toLowerCase().includes(q));
+  }, [systemFonts, fontFilterQuery]);
 
   if (!open || snapshot === null) {
     return null;
   }
 
-  const { config, themes, customThemeIds, audioDevices, selectedAudioDeviceId, shortcutState } =
-    snapshot;
+  const {
+    config,
+    themes,
+    customThemeIds,
+    audioDevices,
+    selectedAudioDeviceId,
+    shortcutState,
+    watchFolders,
+  } = snapshot;
+  const presetFontIdSet = new Set(FONT_FAMILY_OPTIONS.map((opt) => opt.id));
+  const isCustomSystemFont = !presetFontIdSet.has(config.general.fontFamily);
   const customThemeSet = new Set(customThemeIds);
   const isLibmpv = snapshot.engine.backend === 'libmpv';
 
@@ -437,6 +481,164 @@ export function SettingsModal() {
                     }}
                   />
                 </section>
+
+                {/* 后台目录监控（Watch Folders · Rust notify + SQLite） */}
+                <section className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4
+                        className="text-[11px] font-semibold uppercase tracking-wider"
+                        style={{ color: 'var(--yg-fg-muted)' }}
+                      >
+                        后台曲库监控目录（Watch Folders · Rust notify）
+                      </h4>
+                      <p className="mt-0.5 text-[11px]" style={{ color: 'var(--yg-fg-muted)' }}>
+                        基于 Rust 原生文件系统监听器实时捕获音视频增删并自动增量同步至曲库
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={() => {
+                          void addWatchFolderDialog();
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:brightness-110 disabled:opacity-50"
+                        style={{
+                          borderColor: 'var(--yg-glass-border)',
+                          backgroundColor: 'var(--yg-accent-soft)',
+                          color: 'var(--yg-accent)',
+                        }}
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" />
+                        <span>添加监控目录</span>
+                      </button>
+                      {watchFolders.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={importing}
+                          onClick={() => {
+                            void rescanWatchFolders();
+                          }}
+                          className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors hover:brightness-110 disabled:opacity-50"
+                          style={{
+                            borderColor: 'var(--yg-glass-border)',
+                            backgroundColor: 'var(--yg-subtle-fill)',
+                            color: 'var(--yg-fg-secondary)',
+                          }}
+                        >
+                          <FolderSync className="h-3.5 w-3.5" />
+                          <span>立即同步</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {watchFolders.length === 0 ? (
+                    <div
+                      className="rounded-xl border border-dashed px-4 py-5 text-center text-xs"
+                      style={{
+                        borderColor: 'var(--yg-glass-border)',
+                        color: 'var(--yg-fg-muted)',
+                      }}
+                    >
+                      尚未配置监控目录。添加本地音乐/MV 文件夹后，放入新曲目将自动增量入库。
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {watchFolders.map((folder) => (
+                        <div
+                          key={folder.id}
+                          className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5"
+                          style={{
+                            borderColor: 'var(--yg-glass-border)',
+                            backgroundColor: 'var(--yg-subtle-fill)',
+                          }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate font-mono text-xs font-medium">
+                                {folder.folderPath}
+                              </span>
+                              <span
+                                className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: folder.enabled
+                                    ? 'var(--yg-accent-soft)'
+                                    : 'var(--yg-surface-elevated)',
+                                  color: folder.enabled ? 'var(--yg-accent)' : 'var(--yg-fg-muted)',
+                                }}
+                              >
+                                {folder.enabled ? '监听中' : '已暂停'}
+                              </span>
+                            </div>
+                            <div
+                              className="mt-0.5 text-[10px]"
+                              style={{ color: 'var(--yg-fg-muted)' }}
+                            >
+                              最近同步：{formatWatchScanTime(folder.lastScanAt)}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={folder.enabled}
+                              aria-label={`切换监控目录 ${folder.folderPath}`}
+                              onClick={() => {
+                                void toggleWatchFolder(folder.id, !folder.enabled);
+                              }}
+                              className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
+                              style={{
+                                backgroundColor: folder.enabled
+                                  ? 'var(--yg-accent)'
+                                  : 'var(--yg-track-rail)',
+                              }}
+                            >
+                              <span
+                                className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                                  folder.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                                }`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={importing}
+                              title="立即增量扫描此目录"
+                              aria-label={`扫描目录 ${folder.folderPath}`}
+                              onClick={() => {
+                                void rescanWatchFolders(folder.id);
+                              }}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg border transition-colors hover:bg-white/10 disabled:opacity-40"
+                              style={{
+                                borderColor: 'var(--yg-glass-border)',
+                                color: 'var(--yg-fg-secondary)',
+                              }}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="移除此监控目录（保留已导入曲目）"
+                              aria-label={`移除监控目录 ${folder.folderPath}`}
+                              onClick={() => {
+                                void removeWatchFolder(folder.id);
+                              }}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg border transition-colors hover:bg-red-500/20"
+                              style={{
+                                borderColor: 'var(--yg-glass-border)',
+                                color: 'var(--yg-danger)',
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </>
             )}
 
@@ -671,13 +873,22 @@ export function SettingsModal() {
                   </div>
 
                   <div
-                    className="rounded-xl border p-4"
+                    className="space-y-3 rounded-xl border p-4"
                     style={{
                       borderColor: 'var(--yg-glass-border)',
                       backgroundColor: 'var(--yg-subtle-fill)',
                     }}
                   >
-                    <div className="mb-2.5 text-xs font-semibold">界面字体风格</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold">界面字体风格</span>
+                      <span className="font-mono text-[10px]" style={{ color: 'var(--yg-accent)' }}>
+                        当前：
+                        {isCustomSystemFont
+                          ? config.general.fontFamily
+                          : (FONT_FAMILY_OPTIONS.find((o) => o.id === config.general.fontFamily)
+                              ?.label ?? config.general.fontFamily)}
+                      </span>
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       {FONT_FAMILY_OPTIONS.map((opt) => {
                         const active = config.general.fontFamily === opt.id;
@@ -700,6 +911,59 @@ export function SettingsModal() {
                         );
                       })}
                     </div>
+
+                    {systemFonts.length > 0 && (
+                      <div
+                        className="space-y-2 border-t pt-3"
+                        style={{ borderColor: 'var(--yg-glass-border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium">
+                            本机已安装字体（共 {systemFonts.length} 族）
+                          </span>
+                          <input
+                            type="text"
+                            value={fontFilterQuery}
+                            onChange={(e) => setFontFilterQuery(e.target.value)}
+                            placeholder="筛选本机字体..."
+                            aria-label="筛选本机字体"
+                            className="w-40 rounded-md border px-2 py-1 text-[11px] outline-none"
+                            style={{
+                              borderColor: 'var(--yg-glass-border)',
+                              backgroundColor: 'var(--yg-surface-elevated)',
+                              color: 'var(--yg-fg-primary)',
+                            }}
+                          />
+                        </div>
+                        <select
+                          aria-label="选择本机系统字体"
+                          value={isCustomSystemFont ? config.general.fontFamily : ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val.length > 0) {
+                              void updateSettings({ general: { fontFamily: val } });
+                            }
+                          }}
+                          className="w-full rounded-lg border px-3 py-2 text-xs outline-none"
+                          style={{
+                            borderColor: 'var(--yg-glass-border)',
+                            backgroundColor: 'var(--yg-surface-elevated)',
+                            color: 'var(--yg-fg-primary)',
+                          }}
+                        >
+                          <option value="">
+                            {isCustomSystemFont
+                              ? `当前使用：${config.general.fontFamily}`
+                              : `从本机 ${filteredSystemFonts.length} 种字体中任选一款...`}
+                          </option>
+                          {filteredSystemFonts.map((fontName) => (
+                            <option key={fontName} value={fontName}>
+                              {fontName}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                 </section>
               </>
@@ -1070,6 +1334,14 @@ export function SettingsModal() {
                     checked={config.playback.showTaskbarProgress}
                     onChange={(checked) => {
                       void updateSettings({ playback: { showTaskbarProgress: checked } });
+                    }}
+                  />
+                  <SettingToggleRow
+                    title="系统媒体中心联动（SMTC / Now Playing / MPRIS2）"
+                    description="同步曲目封面与播控按钮至 Windows SMTC、macOS 播放控制中心与 Linux MPRIS2，并响应键盘硬件媒体键。"
+                    checked={config.playback.enableSystemMediaControls}
+                    onChange={(checked) => {
+                      void updateSettings({ playback: { enableSystemMediaControls: checked } });
                     }}
                   />
                 </section>

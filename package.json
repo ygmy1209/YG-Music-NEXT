@@ -19,11 +19,16 @@
     "test:watch": "vitest",
     "check:native": "node scripts/check-native.mjs",
     "setup:libmpv": "node scripts/setup-libmpv.mjs",
+    "generate:icons": "node scripts/generate-app-icons.mjs",
     "prepare:electron-native": "node scripts/prepare-electron-native.mjs",
     "dev": "pnpm --filter @yg-music/desktop run dev",
     "build:desktop": "pnpm --filter @yg-music/desktop run build",
     "start:desktop": "pnpm --filter @yg-music/desktop run start",
-    "smoke:desktop": "node scripts/smoke-electron.mjs"
+    "smoke:desktop": "node scripts/smoke-electron.mjs",
+    "package:dir": "pnpm --filter @yg-music/desktop run package:dir",
+    "package:win": "pnpm --filter @yg-music/desktop run package:win",
+    "package:mac": "pnpm --filter @yg-music/desktop run package:mac",
+    "package:linux": "pnpm --filter @yg-music/desktop run package:linux"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",

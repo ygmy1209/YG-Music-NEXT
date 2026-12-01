@@ -16,6 +16,8 @@ import {
   type ImportMediaResultDto,
   IPC_CHANNELS,
   type LibrarySection,
+  type MediaSessionAction,
+  type MediaSessionUpdateDto,
   type PlaylistDuplicateConfirmDto,
   type PlaylistMutationResponseDto,
   type RemoveTracksResponseDto,
@@ -25,6 +27,7 @@ import {
   type ThemeMutationResultDto,
   type TrackDetailDto,
   type VideoFramePacket,
+  type WatchFolderMutationResultDto,
   type WebMediaCommand,
   type WebMediaRendererEvent,
   type YgMusicBridgeApi,
@@ -279,6 +282,36 @@ const bridgeApi: YgMusicBridgeApi = {
 
   quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT) as Promise<void>,
 
+  listSystemFonts: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.LIST_SYSTEM_FONTS) as Promise<readonly string[]>,
+
+  addWatchFolderDialog: () =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.ADD_WATCH_FOLDER_DIALOG,
+    ) as Promise<WatchFolderMutationResultDto>,
+
+  addWatchFolder: (folderPath: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.ADD_WATCH_FOLDER,
+      folderPath,
+    ) as Promise<WatchFolderMutationResultDto>,
+
+  toggleWatchFolder: (folderId: string, enabled: boolean) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.TOGGLE_WATCH_FOLDER,
+      folderId,
+      enabled,
+    ) as Promise<DesktopAppSnapshot>,
+
+  removeWatchFolder: (folderId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOVE_WATCH_FOLDER, folderId) as Promise<DesktopAppSnapshot>,
+
+  rescanWatchFolders: (folderId?: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.RESCAN_WATCH_FOLDERS,
+      folderId,
+    ) as Promise<WatchFolderMutationResultDto>,
+
   onStateUpdated: (listener: (snapshot: DesktopAppSnapshot) => void) => {
     const handler = (_event: unknown, snapshot: DesktopAppSnapshot): void => {
       listener(snapshot);
@@ -311,6 +344,20 @@ const bridgeApi: YgMusicBridgeApi = {
 
   sendWebMediaEvent: (event: WebMediaRendererEvent) => {
     ipcRenderer.send(IPC_CHANNELS.WEB_MEDIA_EVENT, event);
+  },
+
+  onMediaSessionUpdate: (listener: (update: MediaSessionUpdateDto) => void) => {
+    const handler = (_event: unknown, update: MediaSessionUpdateDto): void => {
+      listener(update);
+    };
+    ipcRenderer.on(IPC_CHANNELS.MEDIA_SESSION_UPDATE, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.MEDIA_SESSION_UPDATE, handler);
+    };
+  },
+
+  sendMediaSessionAction: (action: MediaSessionAction) => {
+    ipcRenderer.send(IPC_CHANNELS.MEDIA_SESSION_ACTION, action);
   },
 };
 
