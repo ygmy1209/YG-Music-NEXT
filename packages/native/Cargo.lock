@@ -710,6 +710,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "jwalk",
+ "libloading",
  "lofty",
  "napi",
  "napi-build",

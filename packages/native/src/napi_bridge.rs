@@ -17,6 +17,11 @@ use crate::metadata::{
     read_lyrics_for_media as read_lyrics_impl, read_media_metadata as read_media_metadata_impl,
     write_audio_metadata as write_audio_metadata_impl,
 };
+#[cfg(not(feature = "test-noop"))]
+use crate::mpv::MpvPlayer;
+use crate::mpv::{
+    LibmpvProbeInfo, MpvEventRecord, VideoFrameSnapshot, probe_libmpv as probe_libmpv_impl,
+};
 use crate::scanner::{ScanBatchResult, scan_media_paths as scan_media_paths_impl};
 #[cfg(not(feature = "test-noop"))]
 use crate::watcher::MediaFolderWatcher;
@@ -242,14 +247,82 @@ impl From<MediaWatchEvent> for MediaWatchEventDto {
     }
 }
 
+#[napi(object)]
+pub struct LibmpvProbeDto {
+    pub available: bool,
+    pub library_path: Option<String>,
+    pub api_version: Option<String>,
+    pub error: Option<String>,
+}
+
+impl From<LibmpvProbeInfo> for LibmpvProbeDto {
+    fn from(value: LibmpvProbeInfo) -> Self {
+        Self {
+            available: value.available,
+            library_path: value.library_path,
+            api_version: value.api_version,
+            error: value.error,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct NativeMpvEventDto {
+    pub kind: String,
+    pub position_ms: Option<f64>,
+    pub duration_ms: Option<f64>,
+    pub paused: Option<bool>,
+    pub reason: Option<String>,
+    pub error: Option<String>,
+    pub video_width: Option<u32>,
+    pub video_height: Option<u32>,
+    pub json_payload: Option<String>,
+}
+
+impl From<MpvEventRecord> for NativeMpvEventDto {
+    fn from(value: MpvEventRecord) -> Self {
+        Self {
+            kind: value.kind,
+            position_ms: value.position_ms,
+            duration_ms: value.duration_ms,
+            paused: value.paused,
+            reason: value.reason,
+            error: value.error,
+            video_width: value.video_width,
+            video_height: value.video_height,
+            json_payload: value.json_payload,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct NativeVideoFrameDto {
+    pub width: u32,
+    pub height: u32,
+    pub seq: f64,
+    pub data: Buffer,
+}
+
+impl From<VideoFrameSnapshot> for NativeVideoFrameDto {
+    fn from(value: VideoFrameSnapshot) -> Self {
+        Self {
+            width: value.width,
+            height: value.height,
+            seq: value.seq as f64,
+            data: Buffer::from(value.rgba),
+        }
+    }
+}
+
 #[napi]
 pub fn get_native_health() -> NativeHealthDto {
+    let mpv_probe = probe_libmpv_impl(None);
     NativeHealthDto {
         crate_name: env!("CARGO_PKG_NAME").to_string(),
         crate_version: env!("CARGO_PKG_VERSION").to_string(),
         native_binary_loaded: true,
         capabilities: NativeCapabilitiesDto {
-            libmpv_direct_play: false,
+            libmpv_direct_play: mpv_probe.available,
             lofty_metadata_write: true,
             parallel_scanner: true,
             watch_folders: true,
@@ -257,6 +330,11 @@ pub fn get_native_health() -> NativeHealthDto {
             blake3_artwork_cache: true,
         },
     }
+}
+
+#[napi]
+pub fn probe_libmpv_status(custom_path: Option<String>) -> LibmpvProbeDto {
+    probe_libmpv_impl(custom_path.as_deref()).into()
 }
 
 #[napi]
@@ -377,6 +455,242 @@ impl NativeFolderWatcher {
             .lock()
             .map_err(|_| Error::from_reason("Watcher lock poisoned"))?;
         guard.take();
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "test-noop"))]
+#[napi]
+pub struct NativeMpvPlayer {
+    inner: Mutex<Option<MpvPlayer>>,
+}
+
+#[cfg(not(feature = "test-noop"))]
+#[napi]
+impl NativeMpvPlayer {
+    #[napi(constructor)]
+    pub fn new(
+        custom_library_path: Option<String>,
+        audio_null_for_test: Option<bool>,
+        callback: ThreadsafeFunction<NativeMpvEventDto, ()>,
+    ) -> Result<Self> {
+        let player = MpvPlayer::new(
+            custom_library_path.as_deref(),
+            audio_null_for_test.unwrap_or(false),
+            move |event| {
+                callback.call(Ok(event.into()), ThreadsafeFunctionCallMode::NonBlocking);
+            },
+        )
+        .map_err(Error::from_reason)?;
+
+        Ok(Self {
+            inner: Mutex::new(Some(player)),
+        })
+    }
+
+    #[napi]
+    pub fn library_path(&self) -> Result<String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        Ok(player.library_path().to_string())
+    }
+
+    #[napi]
+    pub fn api_version(&self) -> Result<String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        Ok(player.api_version())
+    }
+
+    #[napi]
+    pub fn load_file(
+        &self,
+        file_path: String,
+        start_sec: Option<f64>,
+        end_sec: Option<f64>,
+        auto_play: Option<bool>,
+        enable_video: Option<bool>,
+    ) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player
+            .load_file(
+                &file_path,
+                start_sec,
+                end_sec,
+                auto_play.unwrap_or(true),
+                enable_video.unwrap_or(false),
+            )
+            .map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn play(&self) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.play().map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn pause(&self) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.pause().map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn stop(&self) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.stop().map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn seek_seconds(&self, seconds: f64) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.seek_seconds(seconds).map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn set_volume(&self, volume: f64) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.set_volume(volume).map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.set_muted(muted).map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn set_property_string(&self, name: String, value: String) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player
+            .set_property_string(&name, &value)
+            .map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn get_property_string(&self, name: String) -> Result<Option<String>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player
+            .get_property_string(&name)
+            .map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn command(&self, args: Vec<String>) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        player.command(&refs).map_err(Error::from_reason)
+    }
+
+    #[napi]
+    pub fn set_video_viewport(&self, width: u32, height: u32) -> Result<()> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        player.set_video_viewport(width, height);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn take_video_frame(&self, after_seq: f64) -> Result<Option<NativeVideoFrameDto>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        let player = guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("MpvPlayer already destroyed"))?;
+        let seq = if after_seq.is_finite() && after_seq >= 0.0 {
+            after_seq as u64
+        } else {
+            0
+        };
+        Ok(player.take_video_frame(seq).map(Into::into))
+    }
+
+    #[napi]
+    pub fn destroy(&self) -> Result<()> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| Error::from_reason("MpvPlayer lock poisoned"))?;
+        if let Some(player) = guard.take() {
+            player.destroy();
+        }
         Ok(())
     }
 }

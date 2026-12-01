@@ -57,7 +57,11 @@
   },
   "overrides": [
     {
-      "includes": ["packages/shared/src/**", "packages/core/src/**"],
+      "includes": [
+        "packages/shared/src/**",
+        "packages/core/src/**",
+        "apps/desktop/src/renderer/**"
+      ],
       "linter": {
         "rules": {
           "correctness": {

@@ -15,6 +15,7 @@ test-noop = ["napi/noop", "napi-derive/noop"]
 [dependencies]
 blake3 = "1"
 jwalk = "0.8"
+libloading = "0.9"
 lofty = "0.22"
 napi = { version = "3", features = ["napi9", "async"] }
 napi-derive = "3"

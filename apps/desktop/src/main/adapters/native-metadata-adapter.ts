@@ -8,6 +8,7 @@ import {
   requireNativeBinding,
 } from '@yg-music/native';
 import {
+  type ArtworkCacheRecord,
   type AudioTrackStream,
   type LyricLine,
   type LyricSyllable,
@@ -163,6 +164,7 @@ export interface NativeMetadataAdapterOptions {
   readonly artworkCacheDir: string;
   readonly nativeBinding?: NativeAddonBinding;
   readonly ffprobeBinary?: string;
+  readonly onArtworkDiscovered?: (record: ArtworkCacheRecord) => Promise<void> | void;
 }
 
 /**
@@ -174,11 +176,15 @@ export class NativeMetadataAndProbeAdapter implements MetadataAndProbePort {
   private readonly artworkCacheDir: string;
   private readonly nativeBinding: NativeAddonBinding | undefined;
   private readonly ffprobeBinary: string;
+  private readonly onArtworkDiscovered:
+    | ((record: ArtworkCacheRecord) => Promise<void> | void)
+    | undefined;
 
   public constructor(options: NativeMetadataAdapterOptions) {
     this.artworkCacheDir = options.artworkCacheDir;
     this.nativeBinding = options.nativeBinding;
     this.ffprobeBinary = options.ffprobeBinary ?? 'ffprobe';
+    this.onArtworkDiscovered = options.onArtworkDiscovered;
   }
 
   private getNative(): NativeAddonBinding {
@@ -190,11 +196,34 @@ export class NativeMetadataAndProbeAdapter implements MetadataAndProbePort {
     const items: ScannedMediaItem[] = [];
 
     for (const track of batch.tracks) {
+      if (
+        this.onArtworkDiscovered !== undefined &&
+        track.artworkHash != null &&
+        track.artworkPath != null
+      ) {
+        await this.onArtworkDiscovered({
+          hash: track.artworkHash,
+          mimeType: track.artworkMime ?? 'image/jpeg',
+          thumbPath: track.artworkPath,
+          fullPath: track.artworkPath,
+          dominantColor: 'oklch(0.62 0.10 205)',
+        });
+      }
+
       let durationMs = Math.round(track.durationMs);
       let technicalInfo: MediaTechnicalInfo | undefined;
 
-      // 视频容器或 lofty 未识别出时长的特殊流（如杜比全景声 / MKV / MP4）使用 ffprobe 补充流技术参数
-      if (track.mediaType === 'video' || (durationMs === 0 && track.parseWarning == null)) {
+      const lowerPath = track.filePath.toLowerCase();
+      const shouldProbeContainer =
+        track.mediaType === 'video' ||
+        lowerPath.endsWith('.m4a') ||
+        lowerPath.endsWith('.mp4') ||
+        lowerPath.endsWith('.mkv') ||
+        lowerPath.endsWith('.mka') ||
+        (durationMs === 0 && track.parseWarning == null);
+
+      // 视频容器、M4A/MP4（可能含杜比全景声 EAC3/AC4）或 lofty 未识别出时长的流使用 ffprobe 补充深层流参数
+      if (shouldProbeContainer) {
         const probed = await this.probeWithDuration(track.filePath).catch(() => null);
         if (probed !== null) {
           technicalInfo = probed.info;
@@ -202,6 +231,31 @@ export class NativeMetadataAndProbeAdapter implements MetadataAndProbePort {
             durationMs = probed.durationMs;
           }
         }
+      }
+
+      if (
+        technicalInfo === undefined &&
+        track.mediaType === 'audio' &&
+        (track.sampleRateHz != null || track.bitrateKbps != null || track.bitDepth != null)
+      ) {
+        const ext = lowerPath.split('.').pop() ?? 'audio';
+        technicalInfo = {
+          containerFormat: ext,
+          ...(track.bitrateKbps != null ? { overallBitrateKbps: track.bitrateKbps } : {}),
+          audioStreams: [
+            {
+              id: 0,
+              codec: ext,
+              ...(track.sampleRateHz != null ? { sampleRateHz: track.sampleRateHz } : {}),
+              ...(track.bitDepth != null ? { bitDepth: track.bitDepth } : {}),
+              ...(track.bitrateKbps != null ? { bitrateKbps: track.bitrateKbps } : {}),
+              ...(track.channels != null ? { channels: track.channels } : {}),
+              isDefault: true,
+            },
+          ],
+          videoStreams: [],
+          subtitleStreams: [],
+        };
       }
 
       items.push({

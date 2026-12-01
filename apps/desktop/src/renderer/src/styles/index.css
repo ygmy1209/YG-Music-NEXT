@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+:root {
+  --yg-surface-base: oklch(0.16 0.012 225);
+  --yg-surface-elevated: oklch(0.2 0.014 225);
+  --yg-surface-hover: oklch(0.24 0.016 225);
+  --yg-surface-active: oklch(0.28 0.025 210);
+  --yg-glass-fill: rgba(18, 26, 32, 0.62);
+  --yg-glass-blur: 12px;
+  --yg-glass-border: rgba(255, 255, 255, 0.12);
+  --yg-glass-inner-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --yg-ambient-scrim: linear-gradient(
+    90deg,
+    rgba(12, 18, 22, 0.88) 0%,
+    rgba(12, 18, 22, 0.35) 100%
+  );
+  --yg-fg-primary: oklch(0.96 0.006 220);
+  --yg-fg-secondary: oklch(0.78 0.012 220);
+  --yg-fg-muted: oklch(0.58 0.012 220);
+  --yg-accent: oklch(0.76 0.12 200);
+  --yg-accent-soft: oklch(0.76 0.12 200 / 0.18);
+  --yg-danger: oklch(0.66 0.19 25);
+  --yg-radius-sm: 8px;
+  --yg-radius-md: 12px;
+  --yg-radius-lg: 18px;
+  --yg-shadow-floating: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--yg-surface-base);
+  color: var(--yg-fg-primary);
+  font-family:
+    "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.yg-drag-region {
+  -webkit-app-region: drag;
+}
+
+.yg-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 克制轻量毛玻璃：仅用于顶栏、底栏与悬浮弹窗 */
+.yg-glass-surface {
+  background-color: var(--yg-glass-fill);
+  backdrop-filter: blur(var(--yg-glass-blur));
+  -webkit-backdrop-filter: blur(var(--yg-glass-blur));
+  border-color: var(--yg-glass-border);
+  box-shadow: var(--yg-glass-inner-highlight);
+}
+
+/* 简洁现代滚动条 */
+.yg-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.yg-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.yg-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+.yg-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* 播放进度与音量滑块 */
+.yg-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.yg-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.yg-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--yg-accent);
+  border: 2px solid var(--yg-fg-primary);
+  margin-top: -4px;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.45);
+  transition: transform 0.12s ease;
+}
+
+.yg-range:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}

@@ -17,7 +17,13 @@
     "typecheck": "pnpm -r --if-present run typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check:native": "node scripts/check-native.mjs"
+    "check:native": "node scripts/check-native.mjs",
+    "setup:libmpv": "node scripts/setup-libmpv.mjs",
+    "prepare:electron-native": "node scripts/prepare-electron-native.mjs",
+    "dev": "pnpm --filter @yg-music/desktop run dev",
+    "build:desktop": "pnpm --filter @yg-music/desktop run build",
+    "start:desktop": "pnpm --filter @yg-music/desktop run start",
+    "smoke:desktop": "node scripts/smoke-electron.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",

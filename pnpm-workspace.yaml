@@ -4,16 +4,32 @@ packages:
 
 onlyBuiltDependencies:
   - better-sqlite3
+  - electron
 
 catalog:
   "@biomejs/biome": "^2.6.8"
+  "@electron/rebuild": "^4.2.1"
   "@napi-rs/cli": "^3.10.5"
+  "@tailwindcss/vite": "^4.3.5"
   "@types/better-sqlite3": "^7.6.13"
   "@types/node": "^24.0.0"
+  "@types/react": "^19.3.3"
+  "@types/react-dom": "^19.3.0"
+  "@vitejs/plugin-react": "^6.3.0"
   better-sqlite3: "^13.2.0"
   drizzle-orm: "^0.45.4"
+  electron: "^45.5.0"
+  electron-vite: "^6.0.0"
+  lucide-react: "^1.85.0"
   pinyin-pro: "^3.29.5"
+  react: "^19.3.1"
+  react-dom: "^19.3.1"
+  tailwindcss: "^4.3.5"
   typescript: "^7.0.2"
+  vite: "^8.4.0"
   vitest: "^5.1.2"
   zod: "^4.6.7"
   zustand: "^5.1.0"
+
+minimumReleaseAgeExclude:
+  - lucide-react@1.85.0

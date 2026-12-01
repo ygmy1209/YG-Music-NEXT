@@ -8,6 +8,7 @@
 pub mod artwork;
 pub mod cue;
 pub mod metadata;
+pub mod mpv;
 pub mod napi_bridge;
 pub mod scanner;
 pub mod watcher;
@@ -254,6 +255,57 @@ FILE "disc.wav" WAVE
 
         watcher.unwatch_folder(&sandbox).expect("unwatch sandbox");
         assert!(watcher.list_watched().is_empty());
+
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn probes_libmpv_and_runs_headless_playback_when_dll_present() {
+        let probe = crate::mpv::probe_libmpv(None);
+        if !probe.available {
+            // 未下载 libmpv 动态库时允许优雅降级跳过真实解码校验
+            assert!(probe.error.is_some());
+            return;
+        }
+
+        assert!(probe.library_path.is_some());
+        assert!(probe.api_version.as_deref().unwrap_or("").starts_with("2."));
+
+        let sandbox = repo_tmp_sandbox("mpv-smoke");
+        let wav_path = sandbox.join("tone.wav");
+        fs::write(&wav_path, minimal_wav_bytes()).expect("write wav");
+
+        let (tx, rx) = mpsc::channel();
+        let player = crate::mpv::MpvPlayer::new(None, true, move |evt| {
+            let _ = tx.send(evt);
+        })
+        .expect("create MpvPlayer");
+
+        let devices_json = player
+            .get_property_string("audio-device-list")
+            .expect("query audio-device-list")
+            .unwrap_or_default();
+        assert!(devices_json.starts_with('['));
+
+        player
+            .load_file(&wav_path.to_string_lossy(), None, None, true, false)
+            .expect("load wav in libmpv");
+
+        let mut loaded = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok(evt) = rx.recv_timeout(Duration::from_millis(200))
+                && evt.kind == "file-loaded"
+            {
+                loaded = true;
+                break;
+            }
+        }
+        assert!(loaded, "expected file-loaded event from libmpv");
+
+        player.pause().expect("pause");
+        player.stop().expect("stop");
+        player.destroy();
 
         let _ = fs::remove_dir_all(&sandbox);
     }

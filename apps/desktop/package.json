@@ -4,8 +4,13 @@
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
+  "main": "./out/main/index.mjs",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "dev": "node ../../scripts/prepare-electron-native.mjs && electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "node ../../scripts/prepare-electron-native.mjs && electron-vite preview",
+    "start": "node ../../scripts/prepare-electron-native.mjs && electron-vite build && electron .",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
   },
   "dependencies": {
     "@yg-music/core": "workspace:*",
@@ -13,9 +18,23 @@
     "@yg-music/shared": "workspace:*",
     "better-sqlite3": "catalog:",
     "drizzle-orm": "catalog:",
-    "pinyin-pro": "catalog:"
+    "lucide-react": "catalog:",
+    "pinyin-pro": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "zustand": "catalog:"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "catalog:"
+    "@electron/rebuild": "catalog:",
+    "@tailwindcss/vite": "catalog:",
+    "@types/better-sqlite3": "catalog:",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "electron": "catalog:",
+    "electron-vite": "catalog:",
+    "tailwindcss": "catalog:",
+    "vite": "catalog:"
   }
 }

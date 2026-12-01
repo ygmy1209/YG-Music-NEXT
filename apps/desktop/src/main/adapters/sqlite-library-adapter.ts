@@ -123,6 +123,10 @@ function rowToTrackRecord(row: typeof tracksTable.$inferSelect): TrackRecord {
   };
 }
 
+export interface SqliteLibraryAdapterOptions {
+  readonly nativeBinding?: string;
+}
+
 /**
  * 基于 SQLite (better-sqlite3 WAL 模式) + Drizzle ORM 的曲库存储适配器：
  * - 完整实现 packages/core 的 LibraryPort 契约；
@@ -133,11 +137,15 @@ export class SqliteLibraryAdapter implements LibraryPort {
   private readonly sqlite: Database.Database;
   private readonly db: BetterSQLite3Database<typeof LIBRARY_SCHEMA>;
 
-  public constructor(dbPath: string) {
+  public constructor(dbPath: string, options?: SqliteLibraryAdapterOptions) {
     if (dbPath !== ':memory:') {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
-    this.sqlite = new Database(dbPath);
+    const nativeBinding = options?.nativeBinding ?? process.env.YG_SQLITE_NATIVE_BINDING;
+    this.sqlite =
+      nativeBinding !== undefined && nativeBinding.trim().length > 0
+        ? new Database(dbPath, { nativeBinding: nativeBinding.trim() })
+        : new Database(dbPath);
     this.sqlite.pragma('journal_mode = WAL');
     this.sqlite.pragma('synchronous = NORMAL');
     this.sqlite.pragma('foreign_keys = ON');
