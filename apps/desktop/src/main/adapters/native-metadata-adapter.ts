@@ -288,6 +288,31 @@ export class NativeMetadataAndProbeAdapter implements MetadataAndProbePort {
     return parseLrcContent(raw.content, raw.format, raw.source);
   }
 
+  public async readRawTrackTags(filePath: string): Promise<{
+    readonly albumArtist: string;
+    readonly trackNumber: number | null;
+    readonly year: number | null;
+    readonly genre: string;
+    readonly lyricsText: string;
+    readonly lyricsSource: LyricsDocument['source'];
+    readonly fileSize: number;
+    readonly mtimeMs: number;
+  }> {
+    const native = this.getNative();
+    const record = native.readMediaMetadata(filePath, null);
+    const rawLyrics = native.readLyricsForMedia(filePath);
+    return {
+      albumArtist: record.albumArtist ?? '',
+      trackNumber: record.trackNumber ?? null,
+      year: record.year ?? null,
+      genre: record.genre ?? '',
+      lyricsText: rawLyrics.content,
+      lyricsSource: rawLyrics.source,
+      fileSize: Math.round(record.fileSize),
+      mtimeMs: Math.round(record.mtimeMs),
+    };
+  }
+
   public async writeMetadata(filePath: string, metadata: TrackEditableMetadata): Promise<void> {
     const patch: NativeMetadataWritePatch = {
       ...(metadata.title !== undefined ? { title: metadata.title } : {}),

@@ -1,9 +1,23 @@
-import type { MediaFilterMode, PlayMode } from '@yg-music/shared';
+import type {
+  MediaFilterMode,
+  PlaybackSource,
+  PlayMode,
+  TrackEditableMetadata,
+} from '@yg-music/shared';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
+  type AddTracksToPlaylistResultDto,
+  type DeletePlaylistResponseDto,
   type DesktopAppSnapshot,
   type ImportMediaResultDto,
   IPC_CHANNELS,
+  type LibrarySection,
+  type PlaylistDuplicateConfirmDto,
+  type PlaylistMutationResponseDto,
+  type RemoveTracksResponseDto,
+  type RevealTrackResultDto,
+  type SaveTrackMetadataResultDto,
+  type TrackDetailDto,
   type VideoFramePacket,
   type WebMediaCommand,
   type WebMediaRendererEvent,
@@ -19,14 +33,83 @@ const bridgeApi: YgMusicBridgeApi = {
   getBootstrapState: () =>
     ipcRenderer.invoke(IPC_CHANNELS.GET_BOOTSTRAP_STATE) as Promise<DesktopAppSnapshot>,
 
+  setLibrarySection: (section: LibrarySection) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_LIBRARY_SECTION, section) as Promise<DesktopAppSnapshot>,
+
   selectPlaylist: (playlistId: string) =>
     ipcRenderer.invoke(
       IPC_CHANNELS.LIST_PLAYLIST_TRACKS,
       playlistId,
     ) as Promise<DesktopAppSnapshot>,
 
+  selectAlbum: (albumName: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_ALBUM, albumName) as Promise<DesktopAppSnapshot>,
+
+  backToAlbumList: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.BACK_TO_ALBUM_LIST) as Promise<DesktopAppSnapshot>,
+
+  selectArtist: (artistName: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_ARTIST, artistName) as Promise<DesktopAppSnapshot>,
+
+  backToArtistList: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.BACK_TO_ARTIST_LIST) as Promise<DesktopAppSnapshot>,
+
   createPlaylist: (name: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.CREATE_PLAYLIST, name) as Promise<DesktopAppSnapshot>,
+
+  requestCreatePlaylist: (name: string, options?: { readonly switchToCreated?: boolean }) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.REQUEST_CREATE_PLAYLIST,
+      name,
+      options,
+    ) as Promise<PlaylistMutationResponseDto>,
+
+  requestRenamePlaylist: (playlistId: string, name: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.REQUEST_RENAME_PLAYLIST,
+      playlistId,
+      name,
+    ) as Promise<PlaylistMutationResponseDto>,
+
+  confirmDuplicatePlaylistAction: () =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.CONFIRM_DUPLICATE_PLAYLIST,
+    ) as Promise<PlaylistDuplicateConfirmDto>,
+
+  cancelDuplicatePlaylistAction: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.CANCEL_DUPLICATE_PLAYLIST) as Promise<DesktopAppSnapshot>,
+
+  deletePlaylist: (playlistId: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.DELETE_PLAYLIST,
+      playlistId,
+    ) as Promise<DeletePlaylistResponseDto>,
+
+  addTracksToPlaylist: (targetPlaylistId: string, trackIds: readonly string[]) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ADD_TRACKS_TO_PLAYLIST, targetPlaylistId, [
+      ...trackIds,
+    ]) as Promise<AddTracksToPlaylistResultDto>,
+
+  removeTracksFromPlaylist: (playlistId: string, trackIds: readonly string[]) =>
+    ipcRenderer.invoke(IPC_CHANNELS.REMOVE_TRACKS_FROM_PLAYLIST, playlistId, [
+      ...trackIds,
+    ]) as Promise<RemoveTracksResponseDto>,
+
+  getTrackDetail: (trackId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.GET_TRACK_DETAIL, trackId) as Promise<TrackDetailDto | null>,
+
+  saveTrackMetadata: (trackId: string, metadata: TrackEditableMetadata) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.SAVE_TRACK_METADATA,
+      trackId,
+      metadata,
+    ) as Promise<SaveTrackMetadataResultDto>,
+
+  revealTrackInFolder: (trackId: string) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.REVEAL_TRACK_IN_FOLDER,
+      trackId,
+    ) as Promise<RevealTrackResultDto>,
 
   importFilesDialog: (targetPlaylistId: string) =>
     ipcRenderer.invoke(
@@ -56,6 +139,28 @@ const bridgeApi: YgMusicBridgeApi = {
 
   playAll: (playlistId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.PLAY_ALL, playlistId) as Promise<DesktopAppSnapshot>,
+
+  playTrackFromSource: (
+    source: PlaybackSource,
+    trackId: string,
+    orderedTrackIds?: readonly string[],
+  ) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.PLAY_TRACK_FROM_SOURCE,
+      source,
+      trackId,
+      orderedTrackIds !== undefined ? [...orderedTrackIds] : undefined,
+    ) as Promise<DesktopAppSnapshot>,
+
+  playAllFromSource: (source: PlaybackSource, orderedTrackIds?: readonly string[]) =>
+    ipcRenderer.invoke(
+      IPC_CHANNELS.PLAY_ALL_FROM_SOURCE,
+      source,
+      orderedTrackIds !== undefined ? [...orderedTrackIds] : undefined,
+    ) as Promise<DesktopAppSnapshot>,
+
+  selectTrackInQueue: (trackId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SELECT_TRACK_IN_QUEUE, trackId) as Promise<DesktopAppSnapshot>,
 
   togglePlayPause: () =>
     ipcRenderer.invoke(IPC_CHANNELS.TOGGLE_PLAY_PAUSE) as Promise<DesktopAppSnapshot>,

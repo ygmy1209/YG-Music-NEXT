@@ -126,6 +126,8 @@ export const AppConfigSchema = z.object({
     showTaskbarProgress: z.boolean(),
     audioOutputDeviceId: z.string().min(1),
     audioExclusiveMode: z.boolean(),
+    /** 实验性功能：开启后通过 libmpv audio-spdif 透传 AC-3/E-AC-3/TrueHD/DTS 源码，仅适用于外接功放/回音壁 */
+    audioBitstreamPassthrough: z.boolean().default(false),
     gaplessPlayback: z.boolean(),
     replayGainMode: ReplayGainModeSchema,
     hdrToneMapping: z.boolean(),
@@ -164,6 +166,7 @@ export function createDefaultAppConfig(nowMs = 0): AppConfig {
       showTaskbarProgress: true,
       audioOutputDeviceId: 'default',
       audioExclusiveMode: false,
+      audioBitstreamPassthrough: false,
       gaplessPlayback: true,
       replayGainMode: 'off',
       hdrToneMapping: true,

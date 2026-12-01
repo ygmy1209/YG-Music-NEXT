@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
+  aggregateAlbums,
+  aggregateArtists,
   type ClockPort,
   ConfigManager,
   type DesktopHostPort,
+  LibraryNavigationMachine,
   type MediaPlaybackPort,
   PlaybackController,
   PlaylistService,
@@ -18,12 +21,26 @@ import {
   type PlaybackSource,
   type PlayMode,
   SYSTEM_ALL_PLAYLIST_ID,
+  type TrackEditableMetadata,
   type TrackRecord,
+  UNKNOWN_ALBUM_NAME,
+  UNKNOWN_ARTIST_NAME,
 } from '@yg-music/shared';
 import type {
+  AddTracksToPlaylistResultDto,
+  AlbumSummaryDto,
+  ArtistSummaryDto,
+  DeletePlaylistResponseDto,
   DesktopAppSnapshot,
   ImportMediaResultDto,
+  LibrarySection,
   PlaybackEngineInfo,
+  PlaylistDuplicateConfirmDto,
+  PlaylistMutationResponseDto,
+  RemoveTracksResponseDto,
+  RevealTrackResultDto,
+  SaveTrackMetadataResultDto,
+  TrackDetailDto,
   VideoFramePacket,
   WebMediaCommand,
   WebMediaRendererEvent,
@@ -68,6 +85,7 @@ export interface DesktopAppRuntimeOptions {
   readonly onSnapshotChanged: (snapshot: DesktopAppSnapshot) => void;
   readonly onVideoFrame: (frame: VideoFramePacket) => void;
   readonly onWebMediaCommand: (command: WebMediaCommand) => void;
+  readonly revealInFolder?: (filePath: string) => void;
   readonly forceFallbackEngine?: boolean;
   readonly audioNullForTest?: boolean;
 }
@@ -85,11 +103,38 @@ function detectSampleMediaDir(): string | null {
   return null;
 }
 
+function orderTracksByIds(
+  sourceTracks: readonly TrackRecord[],
+  orderedTrackIds?: readonly string[],
+): readonly TrackRecord[] {
+  if (orderedTrackIds === undefined || orderedTrackIds.length === 0) {
+    return sourceTracks;
+  }
+  const byId = new Map<string, TrackRecord>();
+  for (const track of sourceTracks) {
+    byId.set(track.id, track);
+  }
+  const ordered: TrackRecord[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedTrackIds) {
+    if (seen.has(id)) {
+      continue;
+    }
+    const found = byId.get(id);
+    if (found !== undefined) {
+      seen.add(id);
+      ordered.push(found);
+    }
+  }
+  return ordered.length > 0 ? ordered : sourceTracks;
+}
+
 /**
  * 桌面端无头核心与本地宿主适配器的统一装配根（Composition Root）：
  * - 优先自动加载 Rust napi-rs + libmpv 动态库直解引擎；
  * - 若本机未准备 libmpv 动态库，则无感降级至 WebMediaFallbackAdapter；
- * - 将 ConfigManager / PlaylistService / PlaybackController 状态变化统一广播给视图层。
+ * - 将 ConfigManager / PlaylistService / LibraryNavigationMachine / PlaybackController
+ *   的状态变化统一广播给视图层。
  */
 export class DesktopAppRuntime {
   public readonly library: SqliteLibraryAdapter;
@@ -97,6 +142,7 @@ export class DesktopAppRuntime {
   public readonly metadata: NativeMetadataAndProbeAdapter;
   public readonly configManager: ConfigManager;
   public readonly playlistService: PlaylistService;
+  public readonly navigationMachine: LibraryNavigationMachine;
   public readonly playbackController: PlaybackController;
   public readonly artworkCacheDir: string;
   public readonly engineInfo: PlaybackEngineInfo;
@@ -107,9 +153,13 @@ export class DesktopAppRuntime {
   private readonly playbackPort: MediaPlaybackPort;
   private readonly onSnapshotChanged: (snapshot: DesktopAppSnapshot) => void;
   private readonly onVideoFrame: (frame: VideoFramePacket) => void;
+  private readonly revealInFolderFn: ((filePath: string) => void) | undefined;
   private readonly sampleMediaDir: string | null;
 
+  private activeSection: LibrarySection = 'playlists';
   private activePlaylistId: string = SYSTEM_ALL_PLAYLIST_ID;
+  private pendingCreateSwitchToCreated = true;
+  private pendingDuplicateMessage: string | null = null;
   private audioDevices: readonly AudioOutputDevice[] = [];
   private selectedAudioDeviceId = 'auto';
   private lastVideoSeq = 0;
@@ -122,6 +172,7 @@ export class DesktopAppRuntime {
   public constructor(options: DesktopAppRuntimeOptions) {
     this.onSnapshotChanged = options.onSnapshotChanged;
     this.onVideoFrame = options.onVideoFrame;
+    this.revealInFolderFn = options.revealInFolder;
     this.sampleMediaDir = detectSampleMediaDir();
 
     const dataRoot = options.userDataDir;
@@ -148,6 +199,8 @@ export class DesktopAppRuntime {
       generateId: () => randomUUID(),
     });
 
+    this.navigationMachine = new LibraryNavigationMachine();
+
     const nativeEngine = this.createPlaybackEngine(
       options.onWebMediaCommand,
       options.forceFallbackEngine === true,
@@ -170,6 +223,9 @@ export class DesktopAppRuntime {
   public async initialize(): Promise<void> {
     await this.configManager.load();
     await this.library.ensureSystemPlaylist(this.clock.now());
+    await this.navigationMachine.selectPlaylist(SYSTEM_ALL_PLAYLIST_ID, (id) =>
+      this.library.listPlaylistTracks(id),
+    );
 
     const config = this.configManager.getConfig();
     this.selectedAudioDeviceId =
@@ -202,20 +258,98 @@ export class DesktopAppRuntime {
   }
 
   public async getSnapshot(): Promise<DesktopAppSnapshot> {
-    const playlists = await this.library.listPlaylists();
+    const [playlists, playlistTrackCounts, allTracks] = await Promise.all([
+      this.library.listPlaylists(),
+      this.library.countTracksPerPlaylist(),
+      this.library.listPlaylistTracks(SYSTEM_ALL_PLAYLIST_ID),
+    ]);
+
     const activeExists = playlists.some((pl) => pl.id === this.activePlaylistId);
     if (!activeExists) {
       this.activePlaylistId = SYSTEM_ALL_PLAYLIST_ID;
+      await this.navigationMachine.selectPlaylist(SYSTEM_ALL_PLAYLIST_ID, () =>
+        Promise.resolve(allTracks),
+      );
     }
-    const activeTracks = await this.library.listPlaylistTracks(this.activePlaylistId);
+
+    const albums: readonly AlbumSummaryDto[] = aggregateAlbums(allTracks).map((group) => ({
+      name: group.name,
+      isUnknown: group.isUnknown,
+      firstArtist: group.firstArtist,
+      trackCount: group.trackCount,
+      firstArtworkHash: group.firstArtworkHash,
+    }));
+
+    const artists: readonly ArtistSummaryDto[] = aggregateArtists(allTracks).map((group) => ({
+      name: group.name,
+      isUnknown: group.isUnknown,
+      trackCount: group.trackCount,
+    }));
+
+    const navState = this.navigationMachine.getState();
+
+    let activeTracks: readonly TrackRecord[];
+    if (this.activeSection === 'albums') {
+      if (navState.activeAlbumName !== null) {
+        const albumStillExists = albums.some((a) => a.name === navState.activeAlbumName);
+        if (!albumStillExists) {
+          this.navigationMachine.backToAlbumList();
+          activeTracks = [];
+        } else {
+          activeTracks = this.navigationMachine.getState().activeAlbumTracks;
+        }
+      } else {
+        activeTracks = [];
+      }
+    } else if (this.activeSection === 'artists') {
+      if (navState.activeArtistName !== null) {
+        const artistStillExists = artists.some((a) => a.name === navState.activeArtistName);
+        if (!artistStillExists) {
+          this.navigationMachine.backToArtistList();
+          activeTracks = [];
+        } else {
+          activeTracks = this.navigationMachine.getState().activeArtistTracks;
+        }
+      } else {
+        activeTracks = [];
+      }
+    } else {
+      activeTracks =
+        navState.activePlaylistId === this.activePlaylistId
+          ? navState.activePlaylistTracks
+          : await this.library.listPlaylistTracks(this.activePlaylistId);
+    }
+
+    const latestNav = this.navigationMachine.getState();
+    const pendingAction = this.playlistService.getPendingDuplicateAction();
     const playback = this.playbackController.getState();
 
     return {
       engine: this.engineInfo,
       theme: DEFAULT_CYAN_THEME,
       playlists,
+      playlistTrackCounts,
+      albums,
+      artists,
+      navigation: {
+        section: this.activeSection,
+        activePlaylistId: this.activePlaylistId,
+        activeAlbumName: latestNav.activeAlbumName,
+        activeAlbumCoverHash: latestNav.activeAlbumCoverHash,
+        activeArtistName: latestNav.activeArtistName,
+        playlistScrollResetToken: latestNav.playlistScrollResetToken,
+        albumScrollResetToken: latestNav.albumScrollResetToken,
+        artistScrollResetToken: latestNav.artistScrollResetToken,
+      },
       activePlaylistId: this.activePlaylistId,
       activeTracks,
+      pendingDuplicatePlaylist:
+        pendingAction !== null
+          ? {
+              pendingAction,
+              message: this.pendingDuplicateMessage ?? '已存在同名歌单，是否继续创建？',
+            }
+          : null,
       playback: {
         baseQueueCount: playback.baseQueue.length,
         filteredQueue: playback.filteredQueue,
@@ -239,28 +373,396 @@ export class DesktopAppRuntime {
     };
   }
 
-  public async selectPlaylist(playlistId: string): Promise<DesktopAppSnapshot> {
-    const exists = await this.library.getPlaylistById(playlistId);
-    this.activePlaylistId = exists !== null ? playlistId : SYSTEM_ALL_PLAYLIST_ID;
-    const snapshot = await this.getSnapshot();
-    this.onSnapshotChanged(snapshot);
-    return snapshot;
-  }
+  // ==================== 导航与二级聚合视图（Epoch 防异步串台） ====================
 
-  public async createPlaylist(name: string): Promise<DesktopAppSnapshot> {
-    const result = await this.playlistService.requestCreatePlaylist(name);
-    if (result.status === 'needs-confirmation') {
-      const confirmed = await this.playlistService.confirmDuplicateAction();
-      if (confirmed !== null) {
-        this.activePlaylistId = confirmed.id;
-      }
-    } else if (result.status === 'completed') {
-      this.activePlaylistId = result.playlist.id;
+  public async setLibrarySection(section: LibrarySection): Promise<DesktopAppSnapshot> {
+    this.activeSection = section;
+    if (section === 'playlists') {
+      await this.navigationMachine.selectPlaylist(this.activePlaylistId, (id) =>
+        this.library.listPlaylistTracks(id),
+      );
+    } else if (section === 'albums') {
+      this.navigationMachine.backToAlbumList();
+    } else {
+      this.navigationMachine.backToArtistList();
     }
     const snapshot = await this.getSnapshot();
     this.onSnapshotChanged(snapshot);
     return snapshot;
   }
+
+  public async selectPlaylist(playlistId: string): Promise<DesktopAppSnapshot> {
+    const exists = await this.library.getPlaylistById(playlistId);
+    const resolvedId = exists !== null ? playlistId : SYSTEM_ALL_PLAYLIST_ID;
+    this.activeSection = 'playlists';
+    this.activePlaylistId = resolvedId;
+    const committed = await this.navigationMachine.selectPlaylist(resolvedId, (id) =>
+      this.library.listPlaylistTracks(id),
+    );
+    const snapshot = await this.getSnapshot();
+    if (committed) {
+      this.onSnapshotChanged(snapshot);
+    }
+    return snapshot;
+  }
+
+  public async selectAlbum(albumName: string): Promise<DesktopAppSnapshot> {
+    this.activeSection = 'albums';
+    const committed = await this.navigationMachine.selectAlbum(
+      albumName,
+      async (name) => this.resolveSourceTracks({ kind: 'album', albumName: name }),
+      async (representativeTrack) => representativeTrack.artworkHash,
+    );
+    const snapshot = await this.getSnapshot();
+    if (committed) {
+      this.onSnapshotChanged(snapshot);
+    }
+    return snapshot;
+  }
+
+  public async backToAlbumList(): Promise<DesktopAppSnapshot> {
+    this.activeSection = 'albums';
+    this.navigationMachine.backToAlbumList();
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async selectArtist(artistName: string): Promise<DesktopAppSnapshot> {
+    this.activeSection = 'artists';
+    const committed = await this.navigationMachine.selectArtist(artistName, async (name) =>
+      this.resolveSourceTracks({ kind: 'artist', artistName: name }),
+    );
+    const snapshot = await this.getSnapshot();
+    if (committed) {
+      this.onSnapshotChanged(snapshot);
+    }
+    return snapshot;
+  }
+
+  public async backToArtistList(): Promise<DesktopAppSnapshot> {
+    this.activeSection = 'artists';
+    this.navigationMachine.backToArtistList();
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  // ==================== 歌单管理（同名确认、重命名、删除、收藏与作用域移除） ====================
+
+  public async createPlaylist(name: string): Promise<DesktopAppSnapshot> {
+    const response = await this.requestCreatePlaylist(name, { switchToCreated: true });
+    if (response.result.status === 'needs-confirmation') {
+      const confirmed = await this.confirmDuplicatePlaylistAction();
+      return confirmed.snapshot;
+    }
+    return response.snapshot;
+  }
+
+  public async requestCreatePlaylist(
+    name: string,
+    options?: { readonly switchToCreated?: boolean },
+  ): Promise<PlaylistMutationResponseDto> {
+    const switchToCreated = options?.switchToCreated ?? true;
+    const result = await this.playlistService.requestCreatePlaylist(name);
+
+    if (result.status === 'needs-confirmation') {
+      this.pendingCreateSwitchToCreated = switchToCreated;
+      this.pendingDuplicateMessage = result.message;
+    } else {
+      this.pendingDuplicateMessage = null;
+      if (result.status === 'completed' && switchToCreated) {
+        this.activeSection = 'playlists';
+        this.activePlaylistId = result.playlist.id;
+        await this.navigationMachine.selectPlaylist(result.playlist.id, (id) =>
+          this.library.listPlaylistTracks(id),
+        );
+      }
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { result, snapshot };
+  }
+
+  public async requestRenamePlaylist(
+    playlistId: string,
+    name: string,
+  ): Promise<PlaylistMutationResponseDto> {
+    const result = await this.playlistService.requestRenamePlaylist(playlistId, name);
+    if (result.status === 'needs-confirmation') {
+      this.pendingDuplicateMessage = result.message;
+    } else {
+      this.pendingDuplicateMessage = null;
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { result, snapshot };
+  }
+
+  public async confirmDuplicatePlaylistAction(): Promise<PlaylistDuplicateConfirmDto> {
+    const pendingBefore = this.playlistService.getPendingDuplicateAction();
+    const playlist = await this.playlistService.confirmDuplicateAction();
+    this.pendingDuplicateMessage = null;
+
+    if (
+      playlist !== null &&
+      pendingBefore?.kind === 'create' &&
+      this.pendingCreateSwitchToCreated
+    ) {
+      this.activeSection = 'playlists';
+      this.activePlaylistId = playlist.id;
+      await this.navigationMachine.selectPlaylist(playlist.id, (id) =>
+        this.library.listPlaylistTracks(id),
+      );
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { playlist, snapshot };
+  }
+
+  public async cancelDuplicatePlaylistAction(): Promise<DesktopAppSnapshot> {
+    this.playlistService.cancelDuplicateAction();
+    this.pendingDuplicateMessage = null;
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async deletePlaylist(playlistId: string): Promise<DeletePlaylistResponseDto> {
+    const result = await this.playlistService.deletePlaylist(playlistId, this.activePlaylistId);
+    if (result.deleted) {
+      this.activePlaylistId = result.fallbackPlaylistId;
+      if (this.activeSection === 'playlists') {
+        await this.navigationMachine.selectPlaylist(this.activePlaylistId, (id) =>
+          this.library.listPlaylistTracks(id),
+        );
+      }
+    }
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { result, snapshot };
+  }
+
+  public async addTracksToPlaylist(
+    targetPlaylistId: string,
+    trackIds: readonly string[],
+  ): Promise<AddTracksToPlaylistResultDto> {
+    const uniqueIds = [...new Set(trackIds)];
+    const insertPosition = this.configManager.getConfig().list.insertPosition;
+    const addedCount = await this.playlistService.addTracksToPlaylist(
+      targetPlaylistId,
+      uniqueIds,
+      insertPosition,
+    );
+    const skippedCount = Math.max(0, uniqueIds.length - addedCount);
+
+    if (this.activeSection === 'playlists' && this.activePlaylistId === targetPlaylistId) {
+      await this.refreshCurrentNavigationTracks();
+    }
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { addedCount, skippedCount, snapshot };
+  }
+
+  public async removeTracksFromPlaylist(
+    playlistId: string,
+    trackIds: readonly string[],
+  ): Promise<RemoveTracksResponseDto> {
+    const result = await this.playlistService.removeTracksFromPlaylist(playlistId, trackIds);
+
+    await this.playbackController.syncRemovedTracks(
+      trackIds,
+      result.scope === 'all-playlists' ? 'all-playlists' : { playlistId },
+    );
+
+    if (result.scope === 'all-playlists') {
+      this.navigationMachine.clearAlbumCoverCache();
+    }
+    await this.refreshCurrentNavigationTracks();
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return { result, snapshot };
+  }
+
+  // ==================== 音乐信息检视与无损元数据直写 ====================
+
+  public async getTrackDetail(trackId: string): Promise<TrackDetailDto | null> {
+    const track = await this.library.getTrackById(trackId);
+    if (track === null) {
+      return null;
+    }
+
+    const fileExists = await this.metadata.checkFileExists(track.filePath);
+    let editable = true;
+    let editableReason: string | null = null;
+    if (!fileExists) {
+      editable = false;
+      editableReason = '源文件不存在或已被移动，无法直写标签';
+    } else if (track.cueTrackNo > 0) {
+      editable = false;
+      editableReason = 'CUE 虚拟分轨仅支持查看信息，不支持直接改写整轨音频标签';
+    } else if (track.mediaType === 'video') {
+      editable = false;
+      editableReason = '视频文件支持查看音视频流技术参数，暂不支持音频标签直写';
+    }
+
+    let albumArtist = '';
+    let trackNumber: number | null = null;
+    let year: number | null = null;
+    let genre = '';
+    let lyricsText = '';
+    let lyricsSource: TrackDetailDto['lyricsSource'] = 'none';
+    let technicalInfo = track.technicalInfo ?? null;
+
+    if (fileExists) {
+      try {
+        const rawTags = await this.metadata.readRawTrackTags(track.filePath);
+        albumArtist = rawTags.albumArtist;
+        trackNumber = rawTags.trackNumber;
+        year = rawTags.year;
+        genre = rawTags.genre;
+        lyricsText = rawTags.lyricsText;
+        lyricsSource = rawTags.lyricsSource;
+      } catch {
+        // 损坏文件或不兼容容器时降级使用数据库已有信息，不阻塞弹窗打开
+      }
+
+      if (technicalInfo === null) {
+        technicalInfo = await this.metadata.probeTechnicalInfo(track.filePath).catch(() => null);
+      }
+    }
+
+    return {
+      track,
+      fileExists,
+      editable,
+      editableReason,
+      albumArtist,
+      trackNumber,
+      year,
+      genre,
+      lyricsText,
+      lyricsSource,
+      technicalInfo,
+    };
+  }
+
+  public async saveTrackMetadata(
+    trackId: string,
+    metadata: TrackEditableMetadata,
+  ): Promise<SaveTrackMetadataResultDto> {
+    const existing = await this.library.getTrackById(trackId);
+    if (existing === null) {
+      return {
+        ok: false,
+        error: '曲库中未找到该曲目记录',
+        track: null,
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    if (existing.mediaType !== 'audio' || existing.cueTrackNo > 0) {
+      return {
+        ok: false,
+        error: '当前曲目类型不支持无损标签直写',
+        track: existing,
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    const exists = await this.metadata.checkFileExists(existing.filePath);
+    if (!exists) {
+      return {
+        ok: false,
+        error: '源文件不存在或已被移动，无法写入标签',
+        track: existing,
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    try {
+      await this.metadata.writeMetadata(existing.filePath, metadata);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: `无损元数据写入失败：${reason}`,
+        track: existing,
+        snapshot: await this.getSnapshot(),
+      };
+    }
+
+    let fileSize = existing.fileSize;
+    let mtimeMs = existing.mtimeMs;
+    try {
+      const refreshed = await this.metadata.readRawTrackTags(existing.filePath);
+      fileSize = refreshed.fileSize;
+      mtimeMs = refreshed.mtimeMs;
+    } catch {
+      // 保留原有文件大小和时间戳
+    }
+
+    const nextTitle = metadata.title?.trim() || existing.title;
+    const nextArtist =
+      metadata.artist !== undefined
+        ? metadata.artist.trim() || UNKNOWN_ARTIST_NAME
+        : existing.artist;
+    const nextAlbum =
+      metadata.album !== undefined ? metadata.album.trim() || UNKNOWN_ALBUM_NAME : existing.album;
+
+    const updatedDraft: TrackRecord = {
+      ...existing,
+      title: nextTitle,
+      artist: nextArtist,
+      album: nextAlbum,
+      fileSize,
+      mtimeMs,
+      isMissing: false,
+      hasUserEditedMetadata: true,
+    };
+
+    await this.library.upsertTracks([updatedDraft]);
+    const persisted = (await this.library.getTrackById(trackId)) ?? updatedDraft;
+
+    const updatedLyrics =
+      metadata.lyrics !== undefined
+        ? await this.metadata.readLyrics(persisted.filePath).catch(() => null)
+        : undefined;
+    await this.playbackController.syncUpdatedTrack(persisted, updatedLyrics);
+
+    this.navigationMachine.clearAlbumCoverCache();
+    await this.refreshCurrentNavigationTracks();
+
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return {
+      ok: true,
+      error: null,
+      track: persisted,
+      snapshot,
+    };
+  }
+
+  public async revealTrackInFolder(trackId: string): Promise<RevealTrackResultDto> {
+    const track = await this.library.getTrackById(trackId);
+    if (track === null) {
+      return { ok: false, error: '未找到该曲目记录' };
+    }
+    if (!existsSync(track.filePath)) {
+      return { ok: false, error: '源文件不存在或已被移动' };
+    }
+    if (this.revealInFolderFn === undefined) {
+      return { ok: false, error: '当前运行环境不支持打开系统文件夹' };
+    }
+    this.revealInFolderFn(track.filePath);
+    return { ok: true, error: null };
+  }
+
+  // ==================== 媒体导入 ====================
 
   public async importPaths(
     paths: readonly string[],
@@ -286,6 +788,10 @@ export class DesktopAppRuntime {
         ? imported.addedToAllCount
         : imported.addedToTargetCount;
     const skippedCount = Math.max(0, scanned.length - addedCount);
+
+    this.navigationMachine.clearAlbumCoverCache();
+    await this.refreshCurrentNavigationTracks();
+
     const snapshot = await this.getSnapshot();
     this.onSnapshotChanged(snapshot);
 
@@ -296,22 +802,49 @@ export class DesktopAppRuntime {
     };
   }
 
+  // ==================== 播放与队列控制 ====================
+
   public async playTrackFromList(playlistId: string, trackId: string): Promise<DesktopAppSnapshot> {
-    this.activePlaylistId = playlistId;
-    const tracks = await this.library.listPlaylistTracks(playlistId);
-    await this.playbackController.playTrackFromList(tracks, trackId, {
-      kind: 'playlist',
-      playlistId,
-    });
+    return this.playTrackFromSource({ kind: 'playlist', playlistId }, trackId);
+  }
+
+  public async playAll(playlistId: string): Promise<DesktopAppSnapshot> {
+    return this.playAllFromSource({ kind: 'playlist', playlistId });
+  }
+
+  public async playTrackFromSource(
+    source: PlaybackSource,
+    trackId: string,
+    orderedTrackIds?: readonly string[],
+  ): Promise<DesktopAppSnapshot> {
+    if (source.kind === 'playlist') {
+      this.activePlaylistId = source.playlistId;
+    }
+    const sourceTracks = await this.resolveSourceTracks(source);
+    const orderedTracks = orderTracksByIds(sourceTracks, orderedTrackIds);
+    await this.playbackController.playTrackFromList(orderedTracks, trackId, source);
     const snapshot = await this.getSnapshot();
     this.onSnapshotChanged(snapshot);
     return snapshot;
   }
 
-  public async playAll(playlistId: string): Promise<DesktopAppSnapshot> {
-    this.activePlaylistId = playlistId;
-    const tracks = await this.library.listPlaylistTracks(playlistId);
-    await this.playbackController.playAll(tracks, { kind: 'playlist', playlistId });
+  public async playAllFromSource(
+    source: PlaybackSource,
+    orderedTrackIds?: readonly string[],
+  ): Promise<DesktopAppSnapshot> {
+    if (source.kind === 'playlist') {
+      this.activePlaylistId = source.playlistId;
+    }
+    const sourceTracks = await this.resolveSourceTracks(source);
+    const orderedTracks = orderTracksByIds(sourceTracks, orderedTrackIds);
+    await this.playbackController.playAll(orderedTracks, source);
+    const snapshot = await this.getSnapshot();
+    this.onSnapshotChanged(snapshot);
+    return snapshot;
+  }
+
+  public async selectTrackInQueue(trackId: string): Promise<DesktopAppSnapshot> {
+    await this.playbackController.selectTrackInQueue(trackId);
     const snapshot = await this.getSnapshot();
     this.onSnapshotChanged(snapshot);
     return snapshot;
@@ -483,6 +1016,34 @@ export class DesktopAppRuntime {
     this.library.close();
   }
 
+  private async refreshCurrentNavigationTracks(): Promise<void> {
+    const nav = this.navigationMachine.getState();
+    if (this.activeSection === 'playlists') {
+      const tracks = await this.library.listPlaylistTracks(this.activePlaylistId);
+      if (nav.activePlaylistId === this.activePlaylistId) {
+        this.navigationMachine.syncActivePlaylistTracks(this.activePlaylistId, tracks);
+      } else {
+        await this.navigationMachine.selectPlaylist(this.activePlaylistId, async () => tracks);
+      }
+      return;
+    }
+    if (this.activeSection === 'albums' && nav.activeAlbumName !== null) {
+      const tracks = await this.resolveSourceTracks({
+        kind: 'album',
+        albumName: nav.activeAlbumName,
+      });
+      this.navigationMachine.syncActiveAlbumTracks(nav.activeAlbumName, tracks);
+      return;
+    }
+    if (this.activeSection === 'artists' && nav.activeArtistName !== null) {
+      const tracks = await this.resolveSourceTracks({
+        kind: 'artist',
+        artistName: nav.activeArtistName,
+      });
+      this.navigationMachine.syncActiveArtistTracks(nav.activeArtistName, tracks);
+    }
+  }
+
   private createPlaybackEngine(
     onWebMediaCommand: (command: WebMediaCommand) => void,
     forceFallback: boolean,
@@ -568,9 +1129,13 @@ export class DesktopAppRuntime {
     }
     const allTracks = await this.library.listPlaylistTracks(SYSTEM_ALL_PLAYLIST_ID);
     if (source.kind === 'album') {
-      return allTracks.filter((track) => track.album === source.albumName);
+      return allTracks.filter(
+        (track) => (track.album.trim() || UNKNOWN_ALBUM_NAME) === source.albumName,
+      );
     }
-    return allTracks.filter((track) => track.artist === source.artistName);
+    return allTracks.filter(
+      (track) => (track.artist.trim() || UNKNOWN_ARTIST_NAME) === source.artistName,
+    );
   }
 
   private scheduleBroadcast(): void {

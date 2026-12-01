@@ -96,3 +96,26 @@ export function getArtworkUrl(artworkHash: string | null): string | null {
   }
   return `yg-artwork://cover/${artworkHash}`;
 }
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  const units = ['B', 'KB', 'MB', 'GB'] as const;
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  const unit = units[idx] ?? 'B';
+  return `${value >= 100 || idx === 0 ? Math.round(value) : value.toFixed(2)} ${unit}`;
+}
+
+export function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}

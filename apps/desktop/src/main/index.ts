@@ -3,9 +3,18 @@ import { readFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import type { MediaFilterMode, PlayMode } from '@yg-music/shared';
-import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
-import { IPC_CHANNELS, type WebMediaRendererEvent } from '../shared/ipc-contract.ts';
+import type {
+  MediaFilterMode,
+  PlaybackSource,
+  PlayMode,
+  TrackEditableMetadata,
+} from '@yg-music/shared';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session, shell } from 'electron';
+import {
+  IPC_CHANNELS,
+  type LibrarySection,
+  type WebMediaRendererEvent,
+} from '../shared/ipc-contract.ts';
 import { ElectronDesktopHostAdapter } from './adapters/electron-desktop-host-adapter.ts';
 import { DesktopAppRuntime } from './runtime/desktop-app-runtime.ts';
 
@@ -148,11 +157,64 @@ function registerIpcHandlers(
   desktopHost: ElectronDesktopHostAdapter,
 ): void {
   ipcMain.handle(IPC_CHANNELS.GET_BOOTSTRAP_STATE, async () => activeRuntime.getSnapshot());
+  ipcMain.handle(IPC_CHANNELS.SET_LIBRARY_SECTION, async (_evt, section: LibrarySection) =>
+    activeRuntime.setLibrarySection(section),
+  );
   ipcMain.handle(IPC_CHANNELS.LIST_PLAYLIST_TRACKS, async (_evt, playlistId: string) =>
     activeRuntime.selectPlaylist(playlistId),
   );
+  ipcMain.handle(IPC_CHANNELS.SELECT_ALBUM, async (_evt, albumName: string) =>
+    activeRuntime.selectAlbum(albumName),
+  );
+  ipcMain.handle(IPC_CHANNELS.BACK_TO_ALBUM_LIST, async () => activeRuntime.backToAlbumList());
+  ipcMain.handle(IPC_CHANNELS.SELECT_ARTIST, async (_evt, artistName: string) =>
+    activeRuntime.selectArtist(artistName),
+  );
+  ipcMain.handle(IPC_CHANNELS.BACK_TO_ARTIST_LIST, async () => activeRuntime.backToArtistList());
+
   ipcMain.handle(IPC_CHANNELS.CREATE_PLAYLIST, async (_evt, name: string) =>
     activeRuntime.createPlaylist(name),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.REQUEST_CREATE_PLAYLIST,
+    async (_evt, name: string, options?: { readonly switchToCreated?: boolean }) =>
+      activeRuntime.requestCreatePlaylist(name, options),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.REQUEST_RENAME_PLAYLIST,
+    async (_evt, playlistId: string, name: string) =>
+      activeRuntime.requestRenamePlaylist(playlistId, name),
+  );
+  ipcMain.handle(IPC_CHANNELS.CONFIRM_DUPLICATE_PLAYLIST, async () =>
+    activeRuntime.confirmDuplicatePlaylistAction(),
+  );
+  ipcMain.handle(IPC_CHANNELS.CANCEL_DUPLICATE_PLAYLIST, async () =>
+    activeRuntime.cancelDuplicatePlaylistAction(),
+  );
+  ipcMain.handle(IPC_CHANNELS.DELETE_PLAYLIST, async (_evt, playlistId: string) =>
+    activeRuntime.deletePlaylist(playlistId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.ADD_TRACKS_TO_PLAYLIST,
+    async (_evt, targetPlaylistId: string, trackIds: readonly string[]) =>
+      activeRuntime.addTracksToPlaylist(targetPlaylistId, trackIds),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.REMOVE_TRACKS_FROM_PLAYLIST,
+    async (_evt, playlistId: string, trackIds: readonly string[]) =>
+      activeRuntime.removeTracksFromPlaylist(playlistId, trackIds),
+  );
+
+  ipcMain.handle(IPC_CHANNELS.GET_TRACK_DETAIL, async (_evt, trackId: string) =>
+    activeRuntime.getTrackDetail(trackId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.SAVE_TRACK_METADATA,
+    async (_evt, trackId: string, metadata: TrackEditableMetadata) =>
+      activeRuntime.saveTrackMetadata(trackId, metadata),
+  );
+  ipcMain.handle(IPC_CHANNELS.REVEAL_TRACK_IN_FOLDER, async (_evt, trackId: string) =>
+    activeRuntime.revealTrackInFolder(trackId),
   );
   ipcMain.handle(IPC_CHANNELS.IMPORT_FILES_DIALOG, async (_evt, targetPlaylistId: string) => {
     if (mainWindow === null) {
@@ -224,6 +286,19 @@ function registerIpcHandlers(
   );
   ipcMain.handle(IPC_CHANNELS.PLAY_ALL, async (_evt, playlistId: string) =>
     activeRuntime.playAll(playlistId),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.PLAY_TRACK_FROM_SOURCE,
+    async (_evt, source: PlaybackSource, trackId: string, orderedTrackIds?: readonly string[]) =>
+      activeRuntime.playTrackFromSource(source, trackId, orderedTrackIds),
+  );
+  ipcMain.handle(
+    IPC_CHANNELS.PLAY_ALL_FROM_SOURCE,
+    async (_evt, source: PlaybackSource, orderedTrackIds?: readonly string[]) =>
+      activeRuntime.playAllFromSource(source, orderedTrackIds),
+  );
+  ipcMain.handle(IPC_CHANNELS.SELECT_TRACK_IN_QUEUE, async (_evt, trackId: string) =>
+    activeRuntime.selectTrackInQueue(trackId),
   );
   ipcMain.handle(IPC_CHANNELS.TOGGLE_PLAY_PAUSE, async () => activeRuntime.togglePlayPause());
   ipcMain.handle(IPC_CHANNELS.PLAY_NEXT, async () => activeRuntime.playNext());
@@ -353,6 +428,9 @@ async function bootstrap(): Promise<void> {
   const activeRuntime = new DesktopAppRuntime({
     userDataDir: app.getPath('userData'),
     desktopHost,
+    revealInFolder: (filePath) => {
+      shell.showItemInFolder(filePath);
+    },
     forceFallbackEngine: process.env.YG_FORCE_WEBMEDIA_FALLBACK === '1',
     audioNullForTest: process.env.YG_SMOKE_TEST === '1',
     onSnapshotChanged: (snapshot) => {
@@ -398,13 +476,38 @@ async function bootstrap(): Promise<void> {
           let playedAtmosMp4 = false;
           let playedFlac = false;
           let nextPlayMode = state.playback.playMode;
+          let albumCount = 0;
+          let artistCount = 0;
+          let duplicateIntercepted = false;
+          let trackDetailOk = false;
           if (${runImportAndPlay ? 'true' : 'false'} && state.sampleMediaDir) {
             const imported = await window.ygMusic.importPaths([state.sampleMediaDir], 'builtin_all');
             importedCount = imported.addedCount;
+            albumCount = imported.snapshot.albums.length;
+            artistCount = imported.snapshot.artists.length;
             const tracks = imported.snapshot.activeTracks;
             const atmosM4a = tracks.find((t) => t.filePath.toLowerCase().endsWith('.m4a'));
             const atmosMp4 = tracks.find((t) => t.mediaType === 'video' && t.filePath.includes('杜比'));
             const flac = tracks.find((t) => t.filePath.toLowerCase().endsWith('.flac'));
+
+            // 验证 Milestone 5A 歌单新建 + 同名强确认拦截 + 专辑/歌手下钻 + 曲目详情探测
+            const plRes = await window.ygMusic.requestCreatePlaylist('冒烟测试歌单', { switchToCreated: false });
+            const dupRes = await window.ygMusic.requestCreatePlaylist('冒烟测试歌单', { switchToCreated: false });
+            duplicateIntercepted = dupRes.result.status === 'needs-confirmation';
+            await window.ygMusic.cancelDuplicatePlaylistAction();
+            if (plRes.result.status === 'completed') {
+              await window.ygMusic.deletePlaylist(plRes.result.playlist.id);
+            }
+            if (imported.snapshot.albums[0]) {
+              await window.ygMusic.selectAlbum(imported.snapshot.albums[0].name);
+              await window.ygMusic.backToAlbumList();
+            }
+            if (imported.snapshot.artists[0]) {
+              await window.ygMusic.selectArtist(imported.snapshot.artists[0].name);
+              await window.ygMusic.backToArtistList();
+            }
+            await window.ygMusic.selectPlaylist('builtin_all');
+
             if (atmosM4a) {
               const s1 = await window.ygMusic.playTrackFromList('builtin_all', atmosM4a.id);
               await window.ygMusic.seekTo(5000);
@@ -412,6 +515,8 @@ async function bootstrap(): Promise<void> {
               playedAtmosM4a = s1.playback.currentTrack?.id === atmosM4a.id;
             }
             if (flac) {
+              const detail = await window.ygMusic.getTrackDetail(flac.id);
+              trackDetailOk = detail !== null && detail.editable === true;
               const s2 = await window.ygMusic.playTrackFromList('builtin_all', flac.id);
               playedFlac = s2.playback.currentTrack?.id === flac.id;
             }
@@ -432,6 +537,10 @@ async function bootstrap(): Promise<void> {
             playlistCount: state.playlists.length,
             audioDeviceCount: state.audioDevices.length,
             importedCount,
+            albumCount,
+            artistCount,
+            duplicateIntercepted,
+            trackDetailOk,
             playedAtmosM4a,
             playedFlac,
             playedAtmosMp4,

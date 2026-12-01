@@ -13,7 +13,7 @@ import {
   type WatchFolderRecord,
 } from '@yg-music/shared';
 import Database from 'better-sqlite3';
-import { and, asc, eq, inArray, max, min } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, max, min } from 'drizzle-orm';
 import { type BetterSQLite3Database, drizzle } from 'drizzle-orm/better-sqlite3';
 import { buildPinyinSortKey } from '../db/pinyin-sort.ts';
 import {
@@ -223,6 +223,23 @@ export class SqliteLibraryAdapter implements LibraryPort {
       .from(playlistsTable)
       .orderBy(asc(playlistsTable.sortOrder), asc(playlistsTable.createdAt))
       .all();
+  }
+
+  public async countTracksPerPlaylist(): Promise<Readonly<Record<string, number>>> {
+    const rows = this.db
+      .select({
+        playlistId: playlistItemsTable.playlistId,
+        total: count(),
+      })
+      .from(playlistItemsTable)
+      .groupBy(playlistItemsTable.playlistId)
+      .all();
+
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+      counts[row.playlistId] = Number(row.total);
+    }
+    return counts;
   }
 
   public async getPlaylistById(playlistId: string): Promise<PlaylistRecord | null> {

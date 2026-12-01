@@ -108,3 +108,24 @@ body,
 .yg-range:hover::-webkit-slider-thumb {
   transform: scale(1.15);
 }
+
+/* 三段式搜索点击定位居中后的 3 秒柔和脉冲高亮 */
+@keyframes yg-locate-pulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px var(--yg-accent),
+      0 0 0 1px oklch(0.76 0.12 200 / 0.25);
+    background-color: oklch(0.76 0.12 200 / 0.22);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1.5px var(--yg-accent),
+      0 0 14px oklch(0.76 0.12 200 / 0.32);
+    background-color: oklch(0.76 0.12 200 / 0.3);
+  }
+}
+
+.yg-locate-highlight {
+  animation: yg-locate-pulse 1s ease-in-out infinite;
+}

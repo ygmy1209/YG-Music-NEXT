@@ -18,6 +18,7 @@ describe('@yg-music/shared schemas', () => {
     expect(config.shortcuts.bindings.minimizeWindow).toBeNull();
     expect(config.playback.gaplessPlayback).toBe(true);
     expect(config.playback.audioExclusiveMode).toBe(false);
+    expect(config.playback.audioBitstreamPassthrough).toBe(false);
     expect(Object.keys(WINDOW_SIZE_PRESETS)).toHaveLength(7);
   });
 

@@ -1,10 +1,19 @@
 import { useEffect, useRef } from 'react';
+import { AddToPlaylistModal } from './components/AddToPlaylistModal.tsx';
+import { AlbumGridView } from './components/AlbumGridView.tsx';
+import { ArtistGridView } from './components/ArtistGridView.tsx';
+import { ConfirmModals } from './components/ConfirmModals.tsx';
 import { PlaybackBar } from './components/PlaybackBar.tsx';
+import { QueueDrawer } from './components/QueueDrawer.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { TopBar } from './components/TopBar.tsx';
+import { TrackContextMenu } from './components/TrackContextMenu.tsx';
+import { TrackInfoModal } from './components/TrackInfoModal.tsx';
 import { TrackList } from './components/TrackList.tsx';
 import { VideoStage } from './components/VideoStage.tsx';
+import { trackListMachine } from './store/track-list-machine.ts';
 import { useDesktopStore } from './store/use-desktop-store.ts';
+import { isEditableElement } from './utils/format.ts';
 
 export function App() {
   const snapshot = useDesktopStore((s) => s.snapshot);
@@ -14,6 +23,16 @@ export function App() {
   const setSnapshot = useDesktopStore((s) => s.setSnapshot);
   const setStatusBanner = useDesktopStore((s) => s.setStatusBanner);
   const togglePlayPause = useDesktopStore((s) => s.togglePlayPause);
+  const playNext = useDesktopStore((s) => s.playNext);
+  const playPrevious = useDesktopStore((s) => s.playPrevious);
+  const requestSearchFocus = useDesktopStore((s) => s.requestSearchFocus);
+  const setQueueDrawerOpen = useDesktopStore((s) => s.setQueueDrawerOpen);
+  const cancelDuplicatePlaylist = useDesktopStore((s) => s.cancelDuplicatePlaylist);
+  const closeDeletePlaylistModal = useDesktopStore((s) => s.closeDeletePlaylistModal);
+  const closeRemoveConfirmModal = useDesktopStore((s) => s.closeRemoveConfirmModal);
+  const closeTrackInfoModal = useDesktopStore((s) => s.closeTrackInfoModal);
+  const closeAddToPlaylistModal = useDesktopStore((s) => s.closeAddToPlaylistModal);
+  const closeContextMenu = useDesktopStore((s) => s.closeContextMenu);
 
   const webMediaVideoRef = useRef<HTMLVideoElement | null>(null);
   const webMediaAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -30,7 +49,7 @@ export function App() {
     };
   }, [bootstrap, setSnapshot]);
 
-  // 自动淡出顶部导入状态横幅
+  // 自动淡出顶部状态横幅
   useEffect(() => {
     if (statusBanner === null) {
       return;
@@ -41,24 +60,112 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [statusBanner, setStatusBanner]);
 
-  // 空格键快捷播放/暂停（输入框自动放行）
+  // 全局快捷键与固定 Esc 分层关闭优先级栈（严格放行文本输入框打字）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (
-        target !== null &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
+      const store = useDesktopStore.getState();
+
+      if (event.key === 'Escape') {
+        if (store.snapshot?.pendingDuplicatePlaylist !== null && store.snapshot !== null) {
+          event.preventDefault();
+          void cancelDuplicatePlaylist();
+          return;
+        }
+        if (store.deletePlaylistModal !== null) {
+          event.preventDefault();
+          closeDeletePlaylistModal();
+          return;
+        }
+        if (store.removeConfirmModal !== null) {
+          event.preventDefault();
+          closeRemoveConfirmModal();
+          return;
+        }
+        if (store.trackInfoModalTrackId !== null) {
+          event.preventDefault();
+          closeTrackInfoModal();
+          return;
+        }
+        if (store.addToPlaylistModal !== null) {
+          event.preventDefault();
+          closeAddToPlaylistModal();
+          return;
+        }
+        if (store.contextMenu !== null) {
+          event.preventDefault();
+          closeContextMenu();
+          return;
+        }
+        if (store.queueDrawerOpen) {
+          event.preventDefault();
+          setQueueDrawerOpen(false);
+          return;
+        }
+        if (trackListMachine.getState().selection.selectedTrackIds.length > 0) {
+          event.preventDefault();
+          trackListMachine.clearSelection();
+        }
         return;
       }
-      if (event.code === 'Space' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+
+      // Ctrl+F 聚焦歌单内搜索框（含 Ctrl 修饰键，焦点在别处也能立即响应）
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'f'
+      ) {
+        const nav = store.snapshot?.navigation;
+        const isTrackListVisible =
+          store.viewMode === 'library' &&
+          (nav?.section === 'playlists' ||
+            (nav?.section === 'albums' && nav.activeAlbumName !== null) ||
+            (nav?.section === 'artists' && nav.activeArtistName !== null));
+        if (isTrackListVisible) {
+          event.preventDefault();
+          requestSearchFocus();
+        }
+        return;
+      }
+
+      if (isEditableElement(event.target)) {
+        return;
+      }
+
+      if (event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+
+      if (event.code === 'Space') {
         event.preventDefault();
         void togglePlayPause();
+      } else if (event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        setQueueDrawerOpen(!store.queueDrawerOpen);
+      } else if (event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        void playNext();
+      } else if (event.key.toLowerCase() === 'p') {
+        event.preventDefault();
+        void playPrevious();
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [togglePlayPause]);
+  }, [
+    togglePlayPause,
+    playNext,
+    playPrevious,
+    requestSearchFocus,
+    setQueueDrawerOpen,
+    cancelDuplicatePlaylist,
+    closeDeletePlaylistModal,
+    closeRemoveConfirmModal,
+    closeTrackInfoModal,
+    closeAddToPlaylistModal,
+    closeContextMenu,
+  ]);
 
   // WebMediaFallbackAdapter 渲染层 HTML5 媒体执行器（仅在未安装 libmpv 时激活）
   useEffect(() => {
@@ -217,6 +324,17 @@ export function App() {
     },
   });
 
+  const nav = snapshot?.navigation;
+  const renderLibraryMain = () => {
+    if (nav?.section === 'albums' && nav.activeAlbumName === null) {
+      return <AlbumGridView />;
+    }
+    if (nav?.section === 'artists' && nav.activeArtistName === null) {
+      return <ArtistGridView />;
+    }
+    return <TrackList />;
+  };
+
   return (
     <div
       className="flex h-screen w-screen flex-col overflow-hidden"
@@ -226,7 +344,7 @@ export function App() {
 
       {statusBanner !== null && (
         <div
-          className="yg-glass-surface pointer-events-none fixed right-5 top-16 z-30 rounded-xl border px-3.5 py-2 text-xs font-medium"
+          className="yg-glass-surface pointer-events-none fixed right-5 top-16 z-40 rounded-xl border px-3.5 py-2 text-xs font-medium"
           style={{ color: 'var(--yg-accent)', boxShadow: 'var(--yg-shadow-floating)' }}
         >
           {statusBanner}
@@ -237,7 +355,7 @@ export function App() {
         {viewMode === 'library' ? (
           <>
             <Sidebar />
-            <TrackList />
+            {renderLibraryMain()}
           </>
         ) : (
           <VideoStage
@@ -248,6 +366,13 @@ export function App() {
       </main>
 
       <PlaybackBar />
+
+      {/* 悬浮层与强确认弹窗 */}
+      <QueueDrawer />
+      <TrackContextMenu />
+      <AddToPlaylistModal />
+      <TrackInfoModal />
+      <ConfirmModals />
 
       {/* 隐藏的 WebMediaFallback 音频承载元素 */}
       {snapshot?.engine.backend === 'web-media-fallback' && (

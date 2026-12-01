@@ -206,4 +206,40 @@ describe('PlaybackController (4 Play Modes, Media Filter, Volume/Seek, Error & T
     expect(controller.getState().currentTrack?.id).toBe('s2');
     expect(controller.getState().status).toBe('playing');
   });
+
+  it('syncs edited track metadata and removed tracks cleanly inside active playback queue', async () => {
+    const { controller, playback } = await createPlaybackHarness();
+    const s1 = makeTrack('s1', 'audio');
+    const s2 = makeTrack('s2', 'audio');
+    const source = { kind: 'playlist' as const, playlistId: 'pl_1' };
+
+    await controller.playTrackFromList([s1, s2], 's1', source);
+
+    const edited: TrackRecord = {
+      ...s1,
+      title: '新无损标题',
+      artist: '新艺术家',
+      hasUserEditedMetadata: true,
+    };
+    await controller.syncUpdatedTrack(edited, {
+      format: 'lrc',
+      source: 'embedded',
+      lines: [{ startMs: 0, text: '修订后歌词' }],
+    });
+
+    expect(controller.getState().currentTrack?.title).toBe('新无损标题');
+    expect(controller.getState().baseQueue[0]?.title).toBe('新无损标题');
+    expect(controller.getState().currentLyrics?.lines[0]?.text).toBe('修订后歌词');
+
+    // 从无关歌单移除不影响当前队列
+    await controller.syncRemovedTracks(['s1'], { playlistId: 'other_pl' });
+    expect(controller.getState().currentTrack?.id).toBe('s1');
+
+    // 从全部歌单彻底移除当前播放曲目 -> 队列剔除并安全停止
+    await controller.syncRemovedTracks(['s1'], 'all-playlists');
+    expect(controller.getState().baseQueue.map((t) => t.id)).toEqual(['s2']);
+    expect(controller.getState().currentTrack).toBeNull();
+    expect(controller.getState().status).toBe('stopped');
+    expect(playback.status).toBe('stopped');
+  });
 });

@@ -43,6 +43,8 @@ export function PlaybackBar() {
   const setMediaFilter = useDesktopStore((s) => s.setMediaFilter);
   const setAudioDevice = useDesktopStore((s) => s.setAudioDevice);
   const refreshAudioDevices = useDesktopStore((s) => s.refreshAudioDevices);
+  const queueDrawerOpen = useDesktopStore((s) => s.queueDrawerOpen);
+  const setQueueDrawerOpen = useDesktopStore((s) => s.setQueueDrawerOpen);
 
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [draggingSeekMs, setDraggingSeekMs] = useState<number | null>(null);
@@ -242,8 +244,24 @@ export function PlaybackBar() {
         </div>
       </div>
 
-      {/* 右区：输出设备路由 + 音量控制 */}
-      <div className="relative flex w-64 items-center justify-end gap-2.5">
+      {/* 右区：队列抽屉 + 输出设备路由 + 音量控制 */}
+      <div className="relative flex w-76 items-center justify-end gap-2">
+        <button
+          type="button"
+          title="播放队列 (L)"
+          aria-label="播放队列"
+          onClick={() => setQueueDrawerOpen(!queueDrawerOpen)}
+          className="flex h-8 items-center gap-1 rounded-lg border px-2 text-xs transition-colors hover:bg-white/10"
+          style={{
+            borderColor: 'var(--yg-glass-border)',
+            backgroundColor: queueDrawerOpen ? 'var(--yg-accent-soft)' : 'transparent',
+            color: queueDrawerOpen ? 'var(--yg-accent)' : 'var(--yg-fg-secondary)',
+          }}
+        >
+          <ListMusic className="h-3.5 w-3.5" />
+          <span className="font-mono text-[10px]">{playback?.filteredQueue.length ?? 0}</span>
+        </button>
+
         <div className="relative">
           <button
             type="button"

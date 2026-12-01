@@ -701,6 +701,73 @@ export class PlaybackController {
     }
   }
 
+  /**
+   * 当曲目经过元数据编辑后，原地同步当前播放队列与当前播放曲目元数据及歌词。
+   */
+  public async syncUpdatedTrack(
+    updatedTrack: TrackRecord,
+    updatedLyrics?: LyricsDocument | null,
+  ): Promise<void> {
+    const state = this.store.getState();
+    const mapTrack = (track: TrackRecord): TrackRecord =>
+      track.id === updatedTrack.id ? updatedTrack : track;
+
+    const baseQueue = state.baseQueue.map(mapTrack);
+    const filteredQueue = state.filteredQueue.map(mapTrack);
+    const isCurrent = state.currentTrack?.id === updatedTrack.id;
+
+    this.store.setState({
+      baseQueue,
+      filteredQueue,
+      ...(isCurrent ? { currentTrack: updatedTrack } : {}),
+      ...(isCurrent && updatedLyrics !== undefined ? { currentLyrics: updatedLyrics } : {}),
+    });
+
+    if (isCurrent) {
+      await this.syncMediaControls();
+    }
+  }
+
+  /**
+   * 当曲目从曲库或当前来源歌单移除时，同步清理播放队列；若当前曲目被删则安全停止。
+   */
+  public async syncRemovedTracks(
+    removedTrackIds: readonly string[],
+    scope: 'all-playlists' | { readonly playlistId: string },
+  ): Promise<void> {
+    if (removedTrackIds.length === 0) {
+      return;
+    }
+    const state = this.store.getState();
+    const affectsSource =
+      scope === 'all-playlists' ||
+      (state.playbackSource?.kind === 'playlist' &&
+        state.playbackSource.playlistId === scope.playlistId);
+
+    if (!affectsSource) {
+      return;
+    }
+
+    const removedSet = new Set(removedTrackIds);
+    const baseQueue = state.baseQueue.filter((track) => !removedSet.has(track.id));
+    const filteredQueue = state.filteredQueue.filter((track) => !removedSet.has(track.id));
+    const currentWasRemoved = state.currentTrack !== null && removedSet.has(state.currentTrack.id);
+
+    this.store.setState({
+      baseQueue,
+      filteredQueue,
+    });
+
+    if (currentWasRemoved) {
+      await this.stop();
+      this.store.setState({
+        currentTrack: null,
+        currentLyrics: null,
+        durationMs: 0,
+      });
+    }
+  }
+
   public dispose(): void {
     this.unsubscribePlayback();
     this.clearToastTimer();

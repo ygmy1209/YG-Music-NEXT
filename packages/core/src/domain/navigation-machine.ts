@@ -6,6 +6,7 @@ export type NavigationChannel = 'playlist' | 'album' | 'artist' | 'album-cover';
 
 export interface AlbumGroup {
   readonly name: string;
+  readonly sortKey: string;
   readonly isUnknown: boolean;
   readonly firstArtist: string;
   readonly trackCount: number;
@@ -16,6 +17,7 @@ export interface AlbumGroup {
 
 export interface ArtistGroup {
   readonly name: string;
+  readonly sortKey: string;
   readonly isUnknown: boolean;
   readonly trackCount: number;
   readonly tracks: readonly TrackRecord[];
@@ -77,18 +79,24 @@ export function aggregateAlbums(tracks: readonly TrackRecord[]): readonly AlbumG
       continue;
     }
     const isUnknown = name === UNKNOWN_ALBUM_NAME;
+    const firstWithArtwork = isUnknown
+      ? undefined
+      : groupTracks.find((track) => track.artworkHash !== null);
     groups.push({
       name,
+      sortKey: first.albumSortKey.trim() || name.toLocaleLowerCase('zh-CN'),
       isUnknown,
       firstArtist: first.artist.trim() || UNKNOWN_ARTIST_NAME,
       trackCount: groupTracks.length,
       firstTrackId: first.id,
-      firstArtworkHash: isUnknown ? null : first.artworkHash,
+      firstArtworkHash: isUnknown ? null : (firstWithArtwork?.artworkHash ?? null),
       tracks: groupTracks,
     });
   }
 
-  return groups.sort((a, b) => compareChinesePinnedLast(a.name, a.isUnknown, b.name, b.isUnknown));
+  return groups.sort((a, b) =>
+    compareChinesePinnedLast(a.sortKey, a.isUnknown, b.sortKey, b.isUnknown),
+  );
 }
 
 /**
@@ -109,15 +117,22 @@ export function aggregateArtists(tracks: readonly TrackRecord[]): readonly Artis
 
   const groups: ArtistGroup[] = [];
   for (const [name, groupTracks] of buckets.entries()) {
+    const first = groupTracks[0];
+    if (first === undefined) {
+      continue;
+    }
     groups.push({
       name,
+      sortKey: first.artistSortKey.trim() || name.toLocaleLowerCase('zh-CN'),
       isUnknown: name === UNKNOWN_ARTIST_NAME,
       trackCount: groupTracks.length,
       tracks: groupTracks,
     });
   }
 
-  return groups.sort((a, b) => compareChinesePinnedLast(a.name, a.isUnknown, b.name, b.isUnknown));
+  return groups.sort((a, b) =>
+    compareChinesePinnedLast(a.sortKey, a.isUnknown, b.sortKey, b.isUnknown),
+  );
 }
 
 /**
@@ -215,16 +230,16 @@ export class LibraryNavigationMachine {
       if (this.albumCoverCache.has(albumName)) {
         resolvedCover = this.albumCoverCache.get(albumName) ?? null;
       } else {
-        const firstTrack = tracks[0];
-        if (firstTrack !== undefined) {
+        const representativeTrack = tracks.find((track) => track.artworkHash !== null) ?? tracks[0];
+        if (representativeTrack !== undefined) {
           if (loadCoverHash !== undefined) {
-            const fetched = await loadCoverHash(firstTrack);
+            const fetched = await loadCoverHash(representativeTrack);
             if (!this.epochGuard.isCurrent(coverToken) || !this.epochGuard.isCurrent(albumToken)) {
               return false;
             }
             resolvedCover = fetched;
           } else {
-            resolvedCover = firstTrack.artworkHash;
+            resolvedCover = representativeTrack.artworkHash;
           }
           this.albumCoverCache.set(albumName, resolvedCover);
         }
@@ -284,5 +299,39 @@ export class LibraryNavigationMachine {
       activeArtistTracks: [],
       artistLoading: false,
     });
+  }
+
+  /**
+   * 原地刷新当前所在歌单/专辑/歌手的曲目数据（增删改标签后保持当前滚动位置不跳顶）。
+   */
+  public syncActivePlaylistTracks(playlistId: string, tracks: readonly TrackRecord[]): void {
+    const prev = this.store.getState();
+    if (prev.activePlaylistId === playlistId) {
+      this.store.setState({ activePlaylistTracks: tracks });
+    }
+  }
+
+  public syncActiveAlbumTracks(albumName: string, tracks: readonly TrackRecord[]): void {
+    const prev = this.store.getState();
+    if (prev.activeAlbumName === albumName) {
+      const nextCover =
+        albumName === UNKNOWN_ALBUM_NAME
+          ? null
+          : (tracks.find((track) => track.artworkHash !== null)?.artworkHash ?? null);
+      if (albumName !== UNKNOWN_ALBUM_NAME) {
+        this.albumCoverCache.set(albumName, nextCover);
+      }
+      this.store.setState({
+        activeAlbumTracks: tracks,
+        activeAlbumCoverHash: nextCover,
+      });
+    }
+  }
+
+  public syncActiveArtistTracks(artistName: string, tracks: readonly TrackRecord[]): void {
+    const prev = this.store.getState();
+    if (prev.activeArtistName === artistName) {
+      this.store.setState({ activeArtistTracks: tracks });
+    }
   }
 }
