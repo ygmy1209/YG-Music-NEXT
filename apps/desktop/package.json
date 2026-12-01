@@ -1,0 +1,15 @@
+{
+  "name": "@yg-music/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@yg-music/core": "workspace:*",
+    "@yg-music/native": "workspace:*",
+    "@yg-music/shared": "workspace:*"
+  }
+}

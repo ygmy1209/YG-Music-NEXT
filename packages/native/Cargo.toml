@@ -1,0 +1,12 @@
+[package]
+name = "yg-music-native"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Native Rust media core (libmpv, lofty, parallel scan, watch folders) for YG-Music-NEXT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Milestone 3 将按需启用 napi / napi-derive / lofty / blake3 / jwalk / notify / libmpv2

@@ -1,6 +1,19 @@
 # Local temporary files & resources
 tmp/
 
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+out/
+coverage/
+.vitest/
+*.tsbuildinfo
+
+# Rust / Native addons
+target/
+*.node
+
 # OS generated files
 .DS_Store
 Thumbs.db
