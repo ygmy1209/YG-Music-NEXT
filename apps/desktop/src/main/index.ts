@@ -4,7 +4,7 @@ import { dirname, extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { MediaFilterMode, PlayMode } from '@yg-music/shared';
-import { app, BrowserWindow, dialog, ipcMain, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import { IPC_CHANNELS, type WebMediaRendererEvent } from '../shared/ipc-contract.ts';
 import { ElectronDesktopHostAdapter } from './adapters/electron-desktop-host-adapter.ts';
 import { DesktopAppRuntime } from './runtime/desktop-app-runtime.ts';
@@ -15,6 +15,9 @@ const MAIN_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
 }
+
+// 强制本地回环地址绕过系统代理，避免 dev 模式 http://127.0.0.1:5173 触发 ERR_CONNECTION_REFUSED
+app.commandLine.appendSwitch('proxy-bypass-list', '<local>;localhost;127.0.0.1;[::1]');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -267,6 +270,38 @@ function registerIpcHandlers(
   });
 }
 
+function configureContentSecurityPolicy(isDevServer: boolean): void {
+  const cspPolicy = isDevServer
+    ? "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*;"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: yg-artwork:; media-src 'self' yg-media:; connect-src 'self';";
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [cspPolicy],
+      },
+    });
+  });
+}
+
+async function loadDevUrlWithRetry(win: BrowserWindow, url: string): Promise<void> {
+  const maxAttempts = 6;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await win.loadURL(url);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<BrowserWindow> {
   const isSmokeTest = process.env.YG_SMOKE_TEST === '1';
 
@@ -298,7 +333,7 @@ async function createMainWindow(activeRuntime: DesktopAppRuntime): Promise<Brows
 
   const devServerUrl = process.env.ELECTRON_RENDERER_URL;
   if (devServerUrl !== undefined && devServerUrl.length > 0) {
-    await win.loadURL(devServerUrl);
+    await loadDevUrlWithRetry(win, devServerUrl);
   } else {
     await win.loadFile(join(MAIN_MODULE_DIR, '../renderer/index.html'));
   }
@@ -339,6 +374,9 @@ async function bootstrap(): Promise<void> {
 
   runtime = activeRuntime;
   await activeRuntime.initialize();
+  configureContentSecurityPolicy(
+    process.env.ELECTRON_RENDERER_URL !== undefined && process.env.ELECTRON_RENDERER_URL.length > 0,
+  );
   registerProtocols(activeRuntime);
   registerIpcHandlers(activeRuntime, desktopHost);
 
